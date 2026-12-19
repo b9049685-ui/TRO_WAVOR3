@@ -112,6 +112,13 @@ ADMIN_TIMEOUT = 1800  # max timeout for admins (30 min)
 MAX_DL     = 100 * 1024 * 1024
 
 ROOT        = pathlib.Path(__file__).resolve().parent
+# Persistent state (tokens, premium, keys, access lists, settings). On Railway the container
+# filesystem is wiped on every deploy, so point DATA_DIR (or a mounted volume) somewhere durable.
+DATA_DIR = pathlib.Path(os.environ.get("DATA_DIR") or os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or ROOT)
+try:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    DATA_DIR = ROOT
 LUNE        = ROOT / "lune.exe"
 def _sysbin(local, *names):
     """Bundled Windows .exe if present, otherwise the first matching binary on PATH."""
@@ -329,12 +336,12 @@ GIVE_COOLDOWN = 10800
 GIVE_MAX = 100
 BLACKLIST_MAX = 3600
 
-TOKEN_FILE        = ROOT / "tokens.json"
-BLACKLIST_FILE    = ROOT / "blacklist.json"
-GIVE_COOLDOWN_FILE = ROOT / "give_cooldown.json"
-KEY_FILE          = ROOT / "keys.json"
-PREMIUM_FILE      = ROOT / "premium.json"
-TOS_FILE          = ROOT / "tos_accepted.json"
+TOKEN_FILE        = DATA_DIR / "tokens.json"
+BLACKLIST_FILE    = DATA_DIR / "blacklist.json"
+GIVE_COOLDOWN_FILE = DATA_DIR / "give_cooldown.json"
+KEY_FILE          = DATA_DIR / "keys.json"
+PREMIUM_FILE      = DATA_DIR / "premium.json"
+TOS_FILE          = DATA_DIR / "tos_accepted.json"
 
 TOKEN_COMMANDS = {'.lua', '.l', '.r', '.r2', '.l2', '.25ms', '.unveilr', '.d', '.ironveil', '.unluac', '.relua', '.relua2', '.lph', '.lphv2', '.lphv3', '.lphv5', '.luarmor', '.luarmor2', '.45ms', '.6vms', '.help3', '.kolenv', '.mimic', '.old45ms', '.flamecoder', '.pengue', '.polyester', '.promdeobf', '.promdeobf2', '.zala', '.oldlarry', '.mimic2', '.moondeobf', '.aspect', '.unveilkitty', '.moonveildeobf', '.decompiler', '.disassembler', '.devirtualize', '.decode', '.xor', '.b64', '.hex', '.analyze', '.explain', '.fix', '.convert', '.deep', '.rewrite', '.dump', '.scan', '.wat', '.anti', '.loadstring', '.patch', '.diff', '.ai2', '.ultra', '.ultra2', '.vm', '.chain', '.bulk', '.mega', '.megalune', '.deobf', '.obf2', '.antienv', '.funcdumper', '.simplespy', '.luraphdeobf', '.luraphdeobf2', '.aicfg', '.keyforge', '.status', '.allenv', '.allenvcfg', '.allenvgrant', '.allenvrevoke'}
 _token_store = {}
@@ -349,11 +356,12 @@ def _load_store(path, default):
 
 def _save_store(path, data):
     try: path.write_text(_json.dumps(data, indent=2), encoding="utf-8")
-    except: pass
+    except Exception as exc:
+        print(f"[T_W] failed to save {path}: {exc}", flush=True)
 
 
 # ── تشغيل كل البيئاتner access/config ──────────────────────────────────────
-ALLENV_SETTINGS_FILE = ROOT / "allenv_settings.json"
+ALLENV_SETTINGS_FILE = DATA_DIR / "allenv_settings.json"
 ALLENV_ENGINE_TIMEOUT = 45
 ALLENV_TOTAL_TIMEOUT = 900
 ALLENV_MAX_TOTAL_OUTPUT = 15 * 1024 * 1024
@@ -423,7 +431,7 @@ def _load_allenv_state() -> dict:
 ALLENV_STATE = _load_allenv_state()
 
 # ── bot access list (who may use the bot at all; separate from .allenv list) ──
-BOT_ACCESS_FILE = ROOT / "bot_access.json"
+BOT_ACCESS_FILE = DATA_DIR / "bot_access.json"
 
 def _load_bot_access() -> list:
     raw = _load_store(BOT_ACCESS_FILE, {})
@@ -629,7 +637,7 @@ def _dump_premium_keys():
         label = "permanent" if dur is None else f"{dur}s"
         lines.append(f"{kid} | type={ktype} | tokens={tokens} | duration={label} | expires={kdata.get('expires_at', '?')}")
     try:
-        (ROOT / "premium_keys.txt").write_text("\n".join(lines))
+        (DATA_DIR / "premium_keys.txt").write_text("\n".join(lines))
     except Exception:
         pass
 
@@ -721,7 +729,7 @@ _OBF_GENERATORS = ["Number", "String"]
 
 # Global settings store — keyed by channel_id (int), falls back to defaults.
 _cfg_store: dict[int, dict[str, bool]] = {}
-CFG_FILE = ROOT / "cfg_settings.json"
+CFG_FILE = DATA_DIR / "cfg_settings.json"
 
 def _load_cfg():
     """Load persisted per-channel settings from disk into _cfg_store."""
@@ -769,7 +777,7 @@ def _get_cfg(channel_id: int) -> dict:
 
 # ── obfuscator config persistence ──────────────────────────────────────────────
 _obf_cfg_store: dict[int, dict] = {}
-_OBF_CFG_FILE = ROOT / "obf_settings.json"
+_OBF_CFG_FILE = DATA_DIR / "obf_settings.json"
 
 def _load_obf_cfg():
     if not _OBF_CFG_FILE.exists():
@@ -830,7 +838,7 @@ _ai_cfg: dict = {
     "max_tokens": 16384,
     "thinking": False,
 }
-_AI_CFG_FILE = ROOT / "ai_settings.json"
+_AI_CFG_FILE = DATA_DIR / "ai_settings.json"
 
 def _load_ai_cfg():
     """Load persisted AI config from disk into _ai_cfg."""
@@ -4892,7 +4900,7 @@ async def on_message(message: discord.Message):
             if count >= 5:
                 key_list = "\n".join(keys)
                 try:
-                    (ROOT / "premium_keys.txt").write_text(key_list)
+                    (DATA_DIR / "premium_keys.txt").write_text(key_list)
                 except Exception:
                     pass
         else:
