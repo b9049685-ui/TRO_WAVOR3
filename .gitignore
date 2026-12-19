@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.env
+tokens.json
+premium.json
+blacklist.json
+give_cooldown.json
+tos_accepted.json

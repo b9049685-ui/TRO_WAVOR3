@@ -1,0 +1,43 @@
+{
+  "1510598626718781500": {
+    "deobfuscated": true,
+    "no_antitamper": false,
+    "strings": true,
+    "opcodes": true
+  },
+  "1517944614554833088": {
+    "strings": true,
+    "opcodes": true,
+    "disasm": true,
+    "deobfuscated": true,
+    "no_antitamper": true
+  },
+  "1374638540234948699": {
+    "strings": true,
+    "opcodes": true,
+    "disasm": true,
+    "deobfuscated": true,
+    "no_antitamper": true
+  },
+  "1491329830950670448": {
+    "strings": true,
+    "opcodes": true,
+    "disasm": true,
+    "deobfuscated": true,
+    "no_antitamper": true
+  },
+  "1328342288619012219": {
+    "strings": true,
+    "opcodes": true,
+    "disasm": true,
+    "deobfuscated": true,
+    "no_antitamper": true
+  },
+  "1125993778084323419": {
+    "strings": true,
+    "opcodes": true,
+    "disasm": true,
+    "deobfuscated": true,
+    "no_antitamper": true
+  }
+}
