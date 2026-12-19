@@ -113,7 +113,17 @@ MAX_DL     = 100 * 1024 * 1024
 
 ROOT        = pathlib.Path(__file__).resolve().parent
 LUNE        = ROOT / "lune.exe"
-LUAJIT      = ROOT / "luajit.exe"                  # bundled LuaJIT — required by prometheus-v2
+def _sysbin(local, *names):
+    """Bundled Windows .exe if present, otherwise the first matching binary on PATH."""
+    if local.exists():
+        return local
+    for n in names:
+        f = shutil.which(n)
+        if f:
+            return pathlib.Path(f)
+    return local
+
+LUAJIT      = _sysbin(ROOT / "luajit.exe", "luajit")  # LuaJIT — required by prometheus-v2
 PY313       = pathlib.Path(f"{os.environ.get('LOCALAPPDATA', os.environ.get('USERPROFILE', ''))}\\Programs\\Python\\Python313\\python.exe")
 PROM_V2_DIR = ROOT / "prometheus-v2"               # git clone https://github.com/0x251/Prometheus-DeobfuscatorV2.git prometheus-v2
 UNVEILR_DIR = ROOT / "unveilr"                     # optional: place a separate unveilr engine here
@@ -131,7 +141,7 @@ def _find_moonsec_exe() -> pathlib.Path:
     return MOONSEC_DIR / "bin" / "Release" / "net8.0" / "MoonsecDeobfuscator.exe"
 MOONSEC_EXE = _find_moonsec_exe()
 PROM_DIR   = ROOT / "prometheus"
-DARKLUA       = ROOT / "darklua.exe"
+DARKLUA       = _sysbin(ROOT / "darklua.exe", "darklua")
 IRONVEIL_DIR  = ROOT / "ironveil" / "deobfuscator"
 SEVENSEVEN_EXE = ROOT / "77fuscatorDeobfuscator" / "bin" / "Debug" / "net8.0" / "deobfuscator.exe"
 LURAPH_VMP_DIR = ROOT / "luau-vmp-deobf"            # github.com/binxgtl/luau-vmp-deobf
@@ -139,7 +149,6 @@ LURAPH_LOGGER  = ROOT / "luraph_runtime_logger.lua"  # runtime VM dump logger (e
 TMP           = ROOT / "bot_tmp"
 TMP.mkdir(exist_ok=True)
 
-LUAJIT          = "C:\\Users\\Gian Ada\\AppData\\Local\\Programs\\LuaJIT\\bin\\luajit.exe"
 PROMETHEUS_CLI  = ROOT / "prometheus" / "prometheus-main.lua"
 PROMETHEUS_DIR  = ROOT / "prometheus"
 
@@ -3469,7 +3478,7 @@ def _run_alt_dumper(src_bytes: bytes, name: str, cmd_name: str, timeout: int | N
         elif runner == "python":
             cmd = [sys.executable, str(runner_script), str(in_path)]
         elif runner == "python313":
-            cmd = [str(PY313), str(runner_script), str(in_path)]
+            cmd = [str(PY313) if PY313.exists() else sys.executable, str(runner_script), str(in_path)]
         elif runner == "node":
             cmd = [str(_NODE), str(runner_script), str(in_path)]
         else:
@@ -3958,6 +3967,11 @@ async def _nvidia_query(prompt: str, system: str = "", max_tokens: int = 16384) 
     except Exception as ex:
         return f"NVIDIA request failed: {ex}"
 
+
+
+async def _ollama_query(prompt: str, system: str = "", max_tokens: int = 4096) -> str:
+    """Legacy name kept by older commands (.explain/.fix/.rewrite/.scan/.dump/.wat/.patch/.deep); routes to the NVIDIA backend."""
+    return await _nvidia_query(prompt, system=system, max_tokens=max_tokens)
 
 async def worker_loop(worker_id: int):
     """Multi-worker processing loop with health tracking."""

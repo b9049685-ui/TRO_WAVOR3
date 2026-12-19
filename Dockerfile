@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl unzip ca-certificates nodejs default-jre-headless lua5.4 \
+ && apt-get install -y --no-install-recommends curl unzip ca-certificates nodejs default-jre-headless lua5.4 luajit \
  && rm -rf /var/lib/apt/lists/*
 
 # Lune for Linux (replaces the bundled Windows lune.exe)
@@ -12,6 +12,14 @@ RUN curl -fsSL -o /tmp/lune.zip https://github.com/lune-org/lune/releases/downlo
 RUN curl -fsSL -o /tmp/lute.zip https://github.com/luau-lang/lute/releases/download/0.1.0-nightly.20260310/lute-linux-x86_64.zip \
  && python3 -c "import zipfile; zipfile.ZipFile('/tmp/lute.zip').extractall('/usr/local/bin')" \
  && chmod +x /usr/local/bin/lute && rm /tmp/lute.zip
+
+# Luau CLI (MoonVeil tools) and darklua (.beautify/.minify/.darklua)
+RUN curl -fsSL -o /tmp/luau.zip https://github.com/luau-lang/luau/releases/download/0.751/luau-ubuntu.zip \
+ && python3 -c "import zipfile; zipfile.ZipFile('/tmp/luau.zip').extractall('/usr/local/bin')" \
+ && chmod +x /usr/local/bin/luau* && rm /tmp/luau.zip
+RUN curl -fsSL -o /tmp/darklua.zip https://github.com/seaofvoices/darklua/releases/download/v0.19.0/darklua-linux-x86_64.zip \
+ && python3 -c "import zipfile; zipfile.ZipFile('/tmp/darklua.zip').extractall('/usr/local/bin')" \
+ && chmod +x /usr/local/bin/darklua && rm /tmp/darklua.zip
 
 WORKDIR /app
 COPY requirements.txt .
