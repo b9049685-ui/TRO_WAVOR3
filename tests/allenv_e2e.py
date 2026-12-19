@@ -38,8 +38,10 @@ async def main():
             e = edits[-1][2]["embed"]; print("   last progress:", e.title, "|", e.description.replace("\n", " | ")[:200])
         for k, a, kw in sends:
             print("   channel.send:", kw.get("content", "")[:90], "files:", len(kw.get("files", [])))
-        for k, a, kw in out:
-            if k == "reply" and kw.get("file") is not None: print("   zip reply:", kw["file"].filename)
+        replies = [o for o in out if o[0] == "reply"]
+        print("   new replies:", len(replies), "(1 = the progress message only)")
+        for k, a, kw in edits:
+            if kw.get("attachments"): print("   final edit has attachment:", kw["attachments"][0].filename, "| content:", kw.get("content"))
     os.remove(bot.ALLENV_SETTINGS_FILE)
     os._exit(0)
 asyncio.run(main())

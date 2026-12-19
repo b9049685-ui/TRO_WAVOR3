@@ -567,7 +567,7 @@ class AllEnvCfgView(View):
             return False
         return True
 
-    async def _refresh(self, interaction):
+    async def _apply(self, interaction):
         _save_allenv_state()
         self._build()
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
@@ -575,19 +575,19 @@ class AllEnvCfgView(View):
     async def _on_select(self, interaction: discord.Interaction):
         values = interaction.data.get("values", [])
         ALLENV_STATE["selected"] = [k for k in ALLENV_LABELS if k in values]  # keep canonical order
-        await self._refresh(interaction)
+        await self._apply(interaction)
 
     async def _on_all(self, interaction: discord.Interaction):
         ALLENV_STATE["selected"] = list(ALLENV_DEFAULT_ENVS)
-        await self._refresh(interaction)
+        await self._apply(interaction)
 
     async def _on_zip(self, interaction: discord.Interaction):
         ALLENV_STATE["output_mode"] = "zip"
-        await self._refresh(interaction)
+        await self._apply(interaction)
 
     async def _on_files(self, interaction: discord.Interaction):
         ALLENV_STATE["output_mode"] = "files"
-        await self._refresh(interaction)
+        await self._apply(interaction)
 
     async def _on_done(self, interaction: discord.Interaction):
         _save_allenv_state()
@@ -4842,6 +4842,22 @@ async def on_message(message: discord.Message):
                 except Exception:
                     pass
 
+            async def _finish(embed, file=None):
+                """Put the final result into the progress message itself; fall back to a reply."""
+                if progress_msg is not None:
+                    try:
+                        kw = {"content": message.author.mention, "embed": embed}
+                        if file is not None:
+                            kw["attachments"] = [file]
+                        await progress_msg.edit(**kw)
+                        return
+                    except Exception:
+                        pass
+                kw = {"content": message.author.mention, "embed": embed, "mention_author": True}
+                if file is not None:
+                    kw["file"] = file
+                await message.reply(**kw)
+
             for idx, env_name in enumerate(selected):
                 if time.perf_counter() - started >= ALLENV_TOTAL_TIMEOUT:
                     report.append(f"[TIME LIMIT] {env_name}: skipped after total time limit")
@@ -4901,7 +4917,7 @@ async def on_message(message: discord.Message):
                 e.add_field(name="Environment results",
                             value="\n".join(report[3:])[:1024] or "No results", inline=False)
                 e.set_footer(text="T_W · local environment runners · per-engine timeout 45s")
-                await message.reply(content=message.author.mention, embed=e, mention_author=True)
+                await _finish(e)
                 for bi, batch in enumerate(batches, 1):
                     files = [discord.File(io.BytesIO(data), filename=fname) for fname, data in batch]
                     await message.channel.send(
@@ -4930,12 +4946,7 @@ async def on_message(message: discord.Message):
                     inline=False,
                 )
                 e.set_footer(text="T_W · local environment runners · per-engine timeout 45s")
-                await message.reply(
-                    content=message.author.mention,
-                    embed=e,
-                    file=discord.File(str(bundle_path), filename=f"allenv_{_stamp()}.zip"),
-                    mention_author=True,
-                )
+                await _finish(e, discord.File(str(bundle_path), filename=f"allenv_{_stamp()}.zip"))
             finally:
                 try:
                     bundle_path.unlink()
