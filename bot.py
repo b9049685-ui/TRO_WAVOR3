@@ -1109,8 +1109,33 @@ _STRIP_PATTERNS: list[re.Pattern] = [
 ]
 
 # ── helpers ───────────────────────────────────────────────────────────────────
+ALLENV_MEM_LIMIT_MB = int(os.environ.get("ALLENV_MEM_LIMIT_MB", "450"))
+
+def _limit_child_mem():
+    """preexec_fn: cap the data segment of a child so a runaway script cannot OOM the container."""
+    try:
+        import resource
+        lim = ALLENV_MEM_LIMIT_MB * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_DATA, (lim, lim))
+    except Exception:
+        pass
+
+def _popen_kwargs() -> dict:
+    """Extra Popen kwargs: own process group (so the whole tree can be killed) + memory cap on POSIX."""
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    return {"start_new_session": True, "preexec_fn": _limit_child_mem}
+
 def _kill_tree(pid: int):
-    subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+        return
+    import signal
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try: os.kill(pid, signal.SIGKILL)
+        except OSError: pass
 
 def _stamp() -> str:
     return f"{int(time.time()*1000)}_{os.getpid()}"
@@ -1173,7 +1198,7 @@ def _run_proc(cmd: list, cwd=None, timeout: int = ADMIN_TIMEOUT) -> tuple[bool, 
         proc = subprocess.Popen(
             cmd, cwd=str(cwd or ROOT),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            **_popen_kwargs(),
         )
     except (FileNotFoundError, OSError) as exc:
         return False, f"failed to start: {exc}", time.perf_counter() - started
@@ -1779,7 +1804,7 @@ def _run_luraph_constants(src_bytes: bytes, name: str):
         proc = subprocess.Popen(
             cmd, cwd=str(ROOT),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            **_popen_kwargs(),
         )
         try:
             full_log, _ = proc.communicate(timeout=600)
@@ -3068,6 +3093,7 @@ class Obf2RunButton(discord.ui.Button):
                 str(inp), "--out", str(inp.with_suffix(".out.lua")),
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 cwd=PROMETHEUS_DIR,
+                **({} if os.name == "nt" else {"preexec_fn": _limit_child_mem}),
             )
             _, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
             out_path = inp.with_suffix(".out.lua")
@@ -3295,7 +3321,7 @@ def _lune_dump(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            **_popen_kwargs(),
         )
     except (FileNotFoundError, OSError) as exc:
         return False, f"failed to start: {exc}", time.perf_counter() - started
@@ -3405,11 +3431,11 @@ def _run_lph_py(src_bytes: bytes, name: str) -> tuple[bool, bytes | str | dict, 
                 cwd=str(ROOT),
                 stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True,
                 env=env,
-                creationflags=getattr(_sp, "CREATE_NEW_PROCESS_GROUP", 0),
+                **_popen_kwargs(),
             )
             log, _ = proc.communicate(timeout=600)
         except _sp.TimeoutExpired:
-            try: proc.kill()
+            try: _kill_tree(proc.pid)
             except: pass
             return False, "timeout (600s)", time.time() - start
         except (FileNotFoundError, OSError) as exc:
