@@ -1,5 +1,6 @@
 import asyncio
 import io
+import zipfile
 import os
 import re
 import sys
@@ -426,7 +427,10 @@ def _load_allenv_state() -> dict:
                 allowed_ids.append(uid)
         except (TypeError, ValueError):
             continue
-    return {"selected": selected, "allowed_users": allowed_ids}
+    mode = raw.get("output_mode", "zip")
+    if mode not in ("zip", "files"):
+        mode = "zip"
+    return {"selected": selected, "allowed_users": allowed_ids, "output_mode": mode}
 
 ALLENV_STATE = _load_allenv_state()
 
@@ -455,6 +459,151 @@ def _can_use_bot(member) -> bool:
 
 def _save_allenv_state() -> None:
     _save_store(ALLENV_SETTINGS_FILE, ALLENV_STATE)
+
+
+ALLENV_BATCH_SPLIT_OVER = 8          # more than this many files -> send in two batches
+ALLENV_MAX_FILES_PER_MSG = 10        # Discord hard limit
+ALLENV_MAX_BYTES_PER_MSG = 8 * 1024 * 1024
+
+
+def _allenv_batches(items: list) -> list:
+    """items: [(name, bytes)]. More than 8 -> two batches (halves); also respects Discord's 10 files / 8MB per message."""
+    if not items:
+        return []
+    n = len(items)
+    size = n if n <= ALLENV_BATCH_SPLIT_OVER else (n + 1) // 2
+    size = min(size, ALLENV_MAX_FILES_PER_MSG)
+    batches, cur, cur_bytes = [], [], 0
+    for it in items:
+        too_many = len(cur) >= size
+        too_big = cur and cur_bytes + len(it[1]) > ALLENV_MAX_BYTES_PER_MSG
+        if too_many or too_big:
+            batches.append(cur); cur, cur_bytes = [], 0
+        cur.append(it); cur_bytes += len(it[1])
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+def _fmt_secs(sec: float) -> str:
+    sec = int(max(0, sec))
+    return f"{sec // 60}m {sec % 60:02d}s" if sec >= 60 else f"{sec}s"
+
+
+def _allenv_progress_embed(job_name, selected, done, current, started, results, finished=False):
+    total = len(selected)
+    elapsed = time.perf_counter() - started
+    frac = done / total if total else 1
+    bar = "█" * int(frac * 20) + "░" * (20 - int(frac * 20))
+    eta = ""
+    if 0 < done < total:
+        eta = f" · ETA `~{_fmt_secs(elapsed / done * (total - done))}`"
+    e = discord.Embed(color=GOOD if finished else ACCENT, timestamp=datetime.now())
+    e.title = "✅ اكتمل التشغيل" if finished else "⏳ جاري تشغيل البيئات"
+    cur_line = "—" if finished or not current else f"`{current}` ({done + 1}/{total})"
+    e.description = (
+        f"**`{job_name}`**\n`{bar}` **{done}/{total}** ({int(frac * 100)}%)\n"
+        f"البيئة الحالية: {cur_line}\n"
+        f"الوقت المنقضي: `{_fmt_secs(elapsed)}`{eta}"
+    )
+    lines = []
+    for env_name, status, took in results[-12:]:
+        icon = {"ok": "✅", "fail": "❌", "skip": "⏭️"}.get(status, "•")
+        lines.append(f"{icon} `{env_name}` — {took:.1f}s" if took is not None else f"{icon} `{env_name}`")
+    if lines:
+        e.add_field(name="النتائج حتى الآن", value="\n".join(lines)[:1000], inline=False)
+    e.set_footer(text="T_W · allenv")
+    return e
+
+
+class AllEnvCfgView(View):
+    """Interactive picker for .allenvcfg: environments (multi-select), output mode, save."""
+
+    def __init__(self, author_id: int):
+        super().__init__(timeout=300)
+        self.author_id = author_id
+        self.message = None
+        self._build()
+
+    def build_embed(self) -> discord.Embed:
+        sel = ALLENV_STATE["selected"]
+        mode = ALLENV_STATE.get("output_mode", "zip")
+        e = discord.Embed(color=ACCENT, timestamp=datetime.now())
+        e.title = "⚙️ إعدادات تشغيل كل البيئات"
+        e.description = (
+            f"**البيئات المختارة ({len(sel)}/{len(ALLENV_LABELS)}):**\n"
+            + ", ".join(f"`{x}`" for x in sel)
+            + "\n\n**شكل الناتج:** "
+            + ("📦 ملف ZIP واحد" if mode == "zip" else "📄 ملف منفصل لكل بيئة (دفعتان إذا فوق 8)")
+            + "\n\n-# كل تغيير يُحفظ تلقائياً — اضغط «حفظ وإغلاق» للانتهاء."
+        )
+        e.set_footer(text="T_W · .allenvcfg")
+        return e
+
+    def _build(self):
+        self.clear_items()
+        selected = set(ALLENV_STATE["selected"])
+        opts = [SelectOption(label=lbl[:100], value=key, default=(key in selected))
+                for key, lbl in ALLENV_LABELS.items()]
+        sel = Select(placeholder="اختر البيئات (يمكن اختيار أكثر من واحدة)", min_values=1,
+                     max_values=len(opts), options=opts, row=0)
+        sel.callback = self._on_select
+        self.add_item(sel)
+        mode = ALLENV_STATE.get("output_mode", "zip")
+        b_all = Button(label="✔️ تحديد الكل", style=ButtonStyle.primary, row=1)
+        b_all.callback = self._on_all
+        b_zip = Button(label="📦 ZIP", style=ButtonStyle.success if mode == "zip" else ButtonStyle.secondary, row=1)
+        b_zip.callback = self._on_zip
+        b_files = Button(label="📄 ملفات منفصلة", style=ButtonStyle.success if mode == "files" else ButtonStyle.secondary, row=1)
+        b_files.callback = self._on_files
+        b_done = Button(label="💾 حفظ وإغلاق", style=ButtonStyle.danger, row=2)
+        b_done.callback = self._on_done
+        for b in (b_all, b_zip, b_files, b_done):
+            self.add_item(b)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message("❌ هذه اللوحة ليست لك.", ephemeral=True)
+            return False
+        return True
+
+    async def _refresh(self, interaction):
+        _save_allenv_state()
+        self._build()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    async def _on_select(self, interaction: discord.Interaction):
+        values = interaction.data.get("values", [])
+        ALLENV_STATE["selected"] = [k for k in ALLENV_LABELS if k in values]  # keep canonical order
+        await self._refresh(interaction)
+
+    async def _on_all(self, interaction: discord.Interaction):
+        ALLENV_STATE["selected"] = list(ALLENV_DEFAULT_ENVS)
+        await self._refresh(interaction)
+
+    async def _on_zip(self, interaction: discord.Interaction):
+        ALLENV_STATE["output_mode"] = "zip"
+        await self._refresh(interaction)
+
+    async def _on_files(self, interaction: discord.Interaction):
+        ALLENV_STATE["output_mode"] = "files"
+        await self._refresh(interaction)
+
+    async def _on_done(self, interaction: discord.Interaction):
+        _save_allenv_state()
+        for item in self.children:
+            item.disabled = True
+        e = self.build_embed()
+        e.title = "✅ تم الحفظ"
+        await interaction.response.edit_message(embed=e, view=self)
+        self.stop()
+
+    async def on_timeout(self):
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            try: await self.message.edit(view=self)
+            except Exception: pass
 
 
 def _load_token_data():
@@ -4475,7 +4624,16 @@ async def on_message(message: discord.Message):
             await message.reply("❌ للإدارة فقط.", mention_author=False)
             return
         parts = content.split()
-        if len(parts) == 1 or parts[1].lower() == "list":
+        if len(parts) == 1:
+            view = AllEnvCfgView(message.author.id)
+            view.message = await message.reply(embed=view.build_embed(), view=view, mention_author=False)
+            return
+        if parts[1].lower() in ("zip", "files"):
+            ALLENV_STATE["output_mode"] = parts[1].lower()
+            _save_allenv_state()
+            await message.reply(f"✅ Output mode: `{parts[1].lower()}`", mention_author=False)
+            return
+        if parts[1].lower() == "list":
             selected = ", ".join(ALLENV_STATE["selected"])
             available = ", ".join(ALLENV_LABELS)
             e = discord.Embed(color=ACCENT, timestamp=datetime.now())
@@ -4483,7 +4641,7 @@ async def on_message(message: discord.Message):
             e.description = (
                 f"**Selected:** `{selected or 'none'}`\n"
                 f"**Available:** `{available}`\n\n"
-                "Usage: `.allenvcfg all` or `.allenvcfg lune revea aspect ...`"
+                "Usage: `.allenvcfg` (panel) · `.allenvcfg all` · `.allenvcfg lune revea ...` · `.allenvcfg zip|files`"
             )
             await message.reply(embed=e, mention_author=False)
             return
@@ -4665,11 +4823,31 @@ async def on_message(message: discord.Message):
                 "",
             ]
             total_bytes = 0
+            results = []   # (env, status, seconds)
+            progress_msg = None
+            try:
+                progress_msg = await message.reply(
+                    embed=_allenv_progress_embed(job["name"], selected, 0, selected[0], started, results),
+                    mention_author=False,
+                )
+            except Exception:
+                progress_msg = None
 
-            for env_name in selected:
+            async def _update_progress(done, current, finished=False):
+                if progress_msg is None:
+                    return
+                try:
+                    await progress_msg.edit(embed=_allenv_progress_embed(
+                        job["name"], selected, done, current, started, results, finished))
+                except Exception:
+                    pass
+
+            for idx, env_name in enumerate(selected):
                 if time.perf_counter() - started >= ALLENV_TOTAL_TIMEOUT:
                     report.append(f"[TIME LIMIT] {env_name}: skipped after total time limit")
+                    results.append((env_name, "skip", None))
                     continue
+                await _update_progress(idx, env_name)
                 try:
                     ok, result, took = await asyncio.to_thread(
                         _run_allenv_adapter,
@@ -4685,17 +4863,23 @@ async def on_message(message: discord.Message):
                         encoded = text_out.encode("utf-8", errors="replace")
                         if len(encoded) > ENGINE_CFG.max_output_size:
                             report.append(f"[SKIPPED] {env_name}: output exceeded per-engine size limit")
+                            results.append((env_name, "skip", took))
                             continue
                         if total_bytes + len(encoded) > ALLENV_MAX_TOTAL_OUTPUT:
                             report.append(f"[SKIPPED] {env_name}: combined output limit reached")
+                            results.append((env_name, "skip", took))
                             continue
                         outputs[env_name] = encoded
                         total_bytes += len(encoded)
                         report.append(f"[OK] {env_name}: {len(encoded):,} bytes in {took:.2f}s")
+                        results.append((env_name, "ok", took))
                     else:
                         report.append(f"[FAIL] {env_name}: {str(result)[:220]} ({took:.2f}s)")
+                        results.append((env_name, "fail", took))
                 except Exception as ex:
                     report.append(f"[FAIL] {env_name}: {_redact(str(ex))[:220]}")
+                    results.append((env_name, "fail", None))
+            await _update_progress(len(selected), None, finished=True)
 
             report.append("")
             report.append(f"Successful: {len(outputs)}/{len(selected)}")
@@ -4703,6 +4887,30 @@ async def on_message(message: discord.Message):
             summary_text = "\n".join(report)
             TMP.mkdir(exist_ok=True)
             bundle_path = TMP / f"__allenv_{_stamp()}.zip"
+            if ALLENV_STATE.get("output_mode") == "files":
+                items = [(f"{name}.lua", data) for name, data in outputs.items()]
+                batches = _allenv_batches(items)
+                e = discord.Embed(color=GOOD if outputs else WARN, timestamp=datetime.now())
+                e.title = "تشغيل كل البيئات"
+                e.description = (
+                    f"**`{job['name']}`**\n"
+                    f"Success: `{len(outputs)}/{len(selected)}` · "
+                    f"Elapsed: `{time.perf_counter() - started:.1f}s`\n"
+                    f"Output: `{len(items)}` file(s) in `{len(batches)}` message(s)"
+                )
+                e.add_field(name="Environment results",
+                            value="\n".join(report[3:])[:1024] or "No results", inline=False)
+                e.set_footer(text="T_W · local environment runners · per-engine timeout 45s")
+                await message.reply(content=message.author.mention, embed=e, mention_author=True)
+                for bi, batch in enumerate(batches, 1):
+                    files = [discord.File(io.BytesIO(data), filename=fname) for fname, data in batch]
+                    await message.channel.send(
+                        content=f"📄 الدفعة {bi}/{len(batches)} — " + ", ".join(f"`{f}`" for f, _ in batch),
+                        files=files,
+                    )
+                await unreact(message, "⏳")
+                await react(message, "✅" if outputs else "❌")
+                return
             try:
                 with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
                     bundle.writestr("summary.txt", summary_text)
