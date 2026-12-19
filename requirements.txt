@@ -1,0 +1,16 @@
+discord.py>=2.3.2
+aiohttp>=3.9.0
+networkx
+colorama
+openai
+groq
+requests
+curl_cffi
+numpy
+cryptography
+pycryptodome
+Pillow
+certifi
+joblib
+scikit-learn
+zstandard>=0.22,<1
