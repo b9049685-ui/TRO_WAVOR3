@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import io
 import zipfile
 import os
@@ -19,7 +20,6 @@ from dataclasses import dataclass, field
 from typing import Optional, Dict, List, Any
 
 import aiohttp
-import openai
 import discord
 from discord.ui import View, Select, Button
 from discord import SelectOption, ButtonStyle
@@ -40,8 +40,6 @@ import obscura
 import keyforge
 import moonveil_integration as _mv
 
-NVIDIA_API_KEY = getattr(config, "NVIDIA_API_KEY", "")
-NVIDIA_MODEL = getattr(config, "NVIDIA_MODEL", "deepseek-ai/deepseek-v4-flash-0731")
 OWNER_IDS = list(getattr(config, "OWNER_IDS", [])) or [getattr(config, "OWNER_ID", 0)]
 OWNER_ID = OWNER_IDS[0] if OWNER_IDS else 0
 
@@ -100,8 +98,6 @@ QUEUE_HEALTH = {
     "start_time": time.time(),
 }
 
-NVIDIA_API_KEY = getattr(config, "NVIDIA_API_KEY", "")
-NVIDIA_MODEL = getattr(config, "NVIDIA_MODEL", "deepseek-ai/deepseek-v4-flash-0731")
 OWNER_IDS = list(getattr(config, "OWNER_IDS", [])) or [getattr(config, "OWNER_ID", 0)]
 OWNER_ID = OWNER_IDS[0] if OWNER_IDS else 0
 
@@ -337,7 +333,7 @@ GIVE_COOLDOWN_FILE = DATA_DIR / "give_cooldown.json"
 KEY_FILE          = DATA_DIR / "keys.json"
 TOS_FILE          = DATA_DIR / "tos_accepted.json"
 
-TOKEN_COMMANDS = {'.lua', '.l', '.r', '.r2', '.l2', '.25ms', '.unveilr', '.d', '.ironveil', '.unluac', '.relua', '.relua2', '.lph', '.lphv2', '.lphv3', '.lphv5', '.luarmor', '.45ms', '.6vms', '.help3', '.kolenv', '.mimic', '.old45ms', '.flamecoder', '.pengue', '.polyester', '.promdeobf', '.promdeobf2', '.zala', '.oldlarry', '.mimic2', '.moondeobf', '.aspect', '.unveilkitty', '.decompiler', '.disassembler', '.devirtualize', '.decode', '.xor', '.b64', '.hex', '.analyze', '.explain', '.fix', '.convert', '.deep', '.rewrite', '.dump', '.scan', '.wat', '.anti', '.loadstring', '.patch', '.diff', '.ai2', '.ultra', '.ultra2', '.vm', '.chain', '.bulk', '.mega', '.megalune', '.deobf', '.obf2', '.antienv', '.funcdumper', '.simplespy', '.aicfg', '.keyforge', '.status', '.allenv', '.allenvcfg', '.allenvgrant', '.allenvrevoke'}
+TOKEN_COMMANDS = {'.lua', '.l', '.r', '.r2', '.l2', '.25ms', '.unveilr', '.d', '.ironveil', '.unluac', '.lph', '.lphv2', '.lphv3', '.lphv5', '.luarmor', '.45ms', '.6vms', '.help3', '.kolenv', '.mimic', '.old45ms', '.flamecoder', '.pengue', '.polyester', '.promdeobf', '.promdeobf2', '.zala', '.oldlarry', '.mimic2', '.moondeobf', '.aspect', '.unveilkitty', '.decompiler', '.disassembler', '.devirtualize', '.decode', '.xor', '.b64', '.hex', '.analyze', '.convert', '.anti', '.loadstring', '.diff', '.bulk', '.mega', '.obf2', '.antienv', '.funcdumper', '.simplespy', '.keyforge', '.status', '.allenv', '.allenvcfg', '.allenvgrant', '.allenvrevoke'}
 _token_store = {}
 _blacklist_store = {}
 _give_cd_store = {}
@@ -746,32 +742,12 @@ def _redeem_key(key: str, user_id: str) -> str | None:
     _save_keys()
     return None
 
-# ── RELUA2 per‑channel config ─────────────────────────────────────────────────
-
-RELUA2_DEFAULT_CFG = {
-    "bypassantienv": True,
-    "constants": False,
-    "explore_funcs": True,
-    "hook_op": True,
-    "inf_loop_guard": True,
-    "log_errors": False,
-    "minifier": False,
-    "pretty": True,
-    "spy_exec_only": False,
-    "timeout": 180,
-    "type_annotations": False,
-}
-_relua2_cfgs: dict[int, dict] = {}
-
-_LPH_COOLDOWNS: dict[int, float] = {}
-
-def _get_relua2_cfg(channel_id: int) -> dict:
-    return _relua2_cfgs.setdefault(channel_id, dict(RELUA2_DEFAULT_CFG))
-
 ACCENT = 0x5865F2
 GOOD   = 0x57F287
 BAD    = 0xED4245
 WARN   = 0xFEE75C
+
+_LPH_COOLDOWNS: dict[int, float] = {}
 
 # ── 25ms / main.luau runtime settings ────────────────────────────────────────
 # These map 1:1 to the Settings table in main.luau and are passed as CLI args.
@@ -887,66 +863,6 @@ def _get_obf_cfg(channel_id: int) -> dict:
     return {**defaults, **stored}
 
 _load_obf_cfg()
-
-# ── AI config persistence ──────────────────────────────────────────────────────
-_AI_MODELS = [
-    "deepseek-ai/deepseek-v4-flash-0731",
-    "deepseek-ai/deepseek-v4-flash",
-    "deepseek-ai/deepseek-v4-pro",
-    "deepseek-ai/deepseek-r1",
-    "meta/llama-3.3-70b-instruct",
-    "meta/llama-3.1-8b-instruct",
-    "mistralai/mistral-large",
-    "mistralai/mixtral-8x7b-instruct",
-    "nvidia/llama-3.1-nemotron-70b-instruct",
-    "qwen/qwen2.5-72b-instruct",
-    "microsoft/phi-4",
-    "google/gemma-2-27b-it",
-]
-_AI_TEMPS     = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 1.0]
-_AI_TOKEN_OPTS = [1024, 2048, 4096, 8192, 16384]
-
-_ai_cfg: dict = {
-    "model": "deepseek-ai/deepseek-v4-flash-0731",
-    "temperature": 0.3,
-    "max_tokens": 16384,
-    "thinking": False,
-}
-_AI_CFG_FILE = DATA_DIR / "ai_settings.json"
-
-def _load_ai_cfg():
-    """Load persisted AI config from disk into _ai_cfg."""
-    if not _AI_CFG_FILE.exists():
-        return
-    try:
-        raw = _json.loads(_AI_CFG_FILE.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            if str(raw.get("model")) in _AI_MODELS:
-                _ai_cfg["model"] = str(raw["model"])
-            try:
-                t = float(raw.get("temperature", 0.3))
-                if t in _AI_TEMPS:
-                    _ai_cfg["temperature"] = t
-            except (TypeError, ValueError):
-                pass
-            try:
-                mt = int(raw.get("max_tokens", 16384))
-                if mt in _AI_TOKEN_OPTS:
-                    _ai_cfg["max_tokens"] = mt
-            except (TypeError, ValueError):
-                pass
-            _ai_cfg["thinking"] = bool(raw.get("thinking", False))
-    except Exception as e:
-        print(f"[T_W] ai cfg load warning: {e}")
-
-def _save_ai_cfg():
-    """Persist _ai_cfg to disk."""
-    try:
-        _AI_CFG_FILE.write_text(_json.dumps(_ai_cfg, indent=2), encoding="utf-8")
-    except Exception as e:
-        print(f"[T_W] ai cfg save warning: {e}")
-
-_load_ai_cfg()
 
 def _cfg_to_args(cfg: dict) -> list[str]:
     """Convert a settings dict to main.luau CLI arg strings (e.g. '!hookOp').
@@ -2473,148 +2389,6 @@ class CfgPanel(discord.ui.View):
             pass
 
 
-# ── AI config panel ────────────────────────────────────────────────────────────
-class AIModelSelect(discord.ui.Select):
-    def __init__(self, panel: "AICfgPanel"):
-        self.panel = panel
-        current = _ai_cfg["model"]
-        options = [
-            discord.SelectOption(label=m, value=m, default=(m == current))
-            for m in _AI_MODELS
-        ]
-        super().__init__(
-            placeholder="Select NVIDIA model",
-            min_values=1, max_values=1,
-            options=options, row=0,
-        )
-
-    async def callback(self, interaction: discord.Interaction):
-        _ai_cfg["model"] = self.values[0]
-        self.panel._rebuild()
-        await interaction.response.edit_message(embed=self.panel.build_embed(), view=self.panel)
-
-class AITempSelect(discord.ui.Select):
-    def __init__(self, panel: "AICfgPanel"):
-        self.panel = panel
-        current = _ai_cfg["temperature"]
-        options = [
-            discord.SelectOption(
-                label=f"{t:.1f}", value=f"{t}",
-                default=(t == current),
-            )
-            for t in _AI_TEMPS
-        ]
-        super().__init__(
-            placeholder="Select temperature",
-            min_values=1, max_values=1,
-            options=options, row=1,
-        )
-
-    async def callback(self, interaction: discord.Interaction):
-        _ai_cfg["temperature"] = float(self.values[0])
-        self.panel._rebuild()
-        await interaction.response.edit_message(embed=self.panel.build_embed(), view=self.panel)
-
-class AITokenSelect(discord.ui.Select):
-    def __init__(self, panel: "AICfgPanel"):
-        self.panel = panel
-        current = _ai_cfg["max_tokens"]
-        options = [
-            discord.SelectOption(
-                label=f"{t:,}", value=f"{t}",
-                default=(t == current),
-            )
-            for t in _AI_TOKEN_OPTS
-        ]
-        super().__init__(
-            placeholder="Select max tokens",
-            min_values=1, max_values=1,
-            options=options, row=2,
-        )
-
-    async def callback(self, interaction: discord.Interaction):
-        _ai_cfg["max_tokens"] = int(self.values[0])
-        self.panel._rebuild()
-        await interaction.response.edit_message(embed=self.panel.build_embed(), view=self.panel)
-
-class AIThinkingButton(discord.ui.Button):
-    def __init__(self, panel: "AICfgPanel", row: int):
-        self.panel = panel
-        enabled = _ai_cfg["thinking"]
-        super().__init__(
-            label=f"🧠 Thinking: {'ON' if enabled else 'OFF'}",
-            style=discord.ButtonStyle.success if enabled else discord.ButtonStyle.secondary,
-            row=row,
-        )
-
-    async def callback(self, interaction: discord.Interaction):
-        _ai_cfg["thinking"] = not _ai_cfg["thinking"]
-        self.panel._rebuild()
-        await interaction.response.edit_message(embed=self.panel.build_embed(), view=self.panel)
-
-class AIResetButton(discord.ui.Button):
-    def __init__(self, panel: "AICfgPanel", row: int):
-        self.panel = panel
-        super().__init__(label="Reset Defaults", style=discord.ButtonStyle.danger, row=row)
-
-    async def callback(self, interaction: discord.Interaction):
-        _ai_cfg["model"] = "deepseek-ai/deepseek-v4-flash-0731"
-        _ai_cfg["temperature"] = 0.3
-        _ai_cfg["max_tokens"] = 16384
-        _ai_cfg["thinking"] = False
-        self.panel._rebuild()
-        await interaction.response.edit_message(embed=self.panel.build_embed(), view=self.panel)
-
-class AISaveButton(discord.ui.Button):
-    def __init__(self, panel: "AICfgPanel", row: int):
-        self.panel = panel
-        super().__init__(label="Save", style=discord.ButtonStyle.primary, row=row)
-
-    async def callback(self, interaction: discord.Interaction):
-        _save_ai_cfg()
-        for item in self.panel.children:
-            item.disabled = True
-        e = self.panel.build_embed()
-        e.set_footer(text="T_W · AI config saved ✅")
-        await interaction.response.edit_message(embed=e, view=self.panel)
-
-class AICfgPanel(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=180)
-        self._rebuild()
-
-    def _rebuild(self):
-        self.clear_items()
-        self.add_item(AIModelSelect(self))
-        self.add_item(AITempSelect(self))
-        self.add_item(AITokenSelect(self))
-        self.add_item(AIThinkingButton(self, row=3))
-        self.add_item(AIResetButton(self, row=3))
-        self.add_item(AISaveButton(self, row=4))
-
-    def build_embed(self) -> discord.Embed:
-        e = discord.Embed(color=ACCENT)
-        e.title = "🤖 إعدادات الذكاء الاصطناعي"
-        e.description = (
-            f"**Model** — `{_ai_cfg['model']}`\n"
-            f"**Temperature** — `{_ai_cfg['temperature']:.1f}`\n"
-            f"**Max Tokens** — `{_ai_cfg['max_tokens']:,}`\n"
-            f"**Thinking** — `{'ON' if _ai_cfg['thinking'] else 'OFF'}`\n\n"
-            "Switch the model / settings used by every NVIDIA AI call (`.deobf`, `.ultra`, `.ultra2`, `.vm`, `.chain`, `.bulk`...).\n"
-            "Changes apply after **Save**."
-        )
-        e.set_footer(text="T_W · AI Config · panel expires in 3 min")
-        return e
-
-    async def on_timeout(self):
-        for item in self.children:
-            item.disabled = True
-        try:
-            await self.message.edit(view=self)
-        except Exception:
-            pass
-
-
 # ── Obfuscator config panel ────────────────────────────────────────────────────
 class ObfCfgToggleButton(discord.ui.Button):
     def __init__(self, panel: "ObfCfgPanel", key: str, row: int):
@@ -3338,7 +3112,7 @@ def _detect_obfuscators(code: str) -> str:
 
 
 def _run_lph_py(src_bytes: bytes, name: str) -> tuple[bool, bytes | str | dict, float]:
-    """Run the Python LPH AI deobfuscator (deobfuscator.py)."""
+    """Run the Python LPH deobfuscator (deobfuscator.py)."""
     stamp = _stamp()
     TMP.mkdir(exist_ok=True)
     in_path = TMP / f"{stamp}_lph_in.lua"
@@ -4046,41 +3820,6 @@ def _universal_decode(code: str) -> str:
     return "\n".join(lines)
 
 
-async def _nvidia_query(prompt: str, system: str = "", max_tokens: int = 16384) -> str:
-    """Query NVIDIA API via OpenAI client (model from .aicfg panel)."""
-    if not NVIDIA_API_KEY:
-        return "NVIDIA API key not configured."
-    try:
-        client = openai.OpenAI(
-            base_url="https://integrate.api.nvidia.com/v1",
-            api_key=NVIDIA_API_KEY,
-        )
-        loop = asyncio.get_event_loop()
-        completion = await loop.run_in_executor(
-            None,
-            lambda: client.chat.completions.create(
-                model=_ai_cfg["model"],
-                messages=[
-                    {"role": "system", "content": system or "You are a helpful AI assistant."},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=_ai_cfg["temperature"],
-                top_p=0.95,
-                max_tokens=max_tokens or _ai_cfg["max_tokens"],
-                extra_body={"chat_template_kwargs": {"thinking": _ai_cfg["thinking"]}},
-                stream=False,
-            ),
-        )
-        return completion.choices[0].message.content or ""
-    except Exception as ex:
-        return f"NVIDIA request failed: {ex}"
-
-
-
-async def _ollama_query(prompt: str, system: str = "", max_tokens: int = 4096) -> str:
-    """Legacy name kept by older commands (.explain/.fix/.rewrite/.scan/.dump/.wat/.patch/.deep); routes to the NVIDIA backend."""
-    return await _nvidia_query(prompt, system=system, max_tokens=max_tokens)
-
 async def worker_loop(worker_id: int):
     """Multi-worker processing loop with health tracking."""
     await bot.wait_until_ready()
@@ -4396,9 +4135,7 @@ class HelpView(View):
                 "\u2003\u2003\u2003\u2003\u2003"
                 "MoonSec Disassembler · MoonSec Disassembly\n"
                 "` .detect` — obfuscator detection (regex + 1xayd1 AI)\n"
-                "` .relua` — universal Lua deobfuscation via RELUA API (1xayd1)\n"
-                "` .relua2` — alternative RELUA backend (ngrok)\n"
-                "` .lph` — AI-powered Luraph devirtualizer (deobfuscator.py)\n"
+                "` .lph` — Luraph devirtualizer (deobfuscator.py)\n"
                 "` .lphv2` — Luraph V2 anti-tamper / VM dumper (main.luau engine)\n"
                 "` .lphv5` — T_W Luraph 14.7/14.8 decryptor (Roblox executor injector)\n"
                 "` .luraphdeobf2` — static Luraph constant dumper — T_W luraph-constants.lua layout, payload never runs\n"
@@ -4407,7 +4144,6 @@ class HelpView(View):
                 "` .funcdumper` — T_W Function Dumper (Roblox executor injector, `Funcdump(fn)`)\n"
                 "` .simplespy` — T_W SimpleSpy RemoteSpy + tutorial (inject, logs RemoteEvents/Functions)\n"
                 "` .status` — Queue & worker health dashboard\n"
-                "` .relua2_cfg` — view / toggle relua2 settings\n"
                 "` .unluac` — decompile Lua 5.1 bytecode → source (Java)\n"
                 "` .ironveil` — deobfuscate IronVeil-obfuscated scripts (Node.js)\n"
                 "` .d` — pick 77fuscator Deobfuscator (0.6.1 → Lua 5.1 .luac) from the menu"
@@ -4421,7 +4157,6 @@ class HelpView(View):
                 "` .darklua` — DarkLua panel (rules · generator · column span)\n"
                 "` .minify` — dense minify via DarkLua\n"
                 "` .beautify` — readable beautify via DarkLua\n"
-                "` .rename` — contextual variable rename via API\n"
                 "` .obf` — obfuscate Lua via Goofyscator API\n"
                 "` .obf2` — Prometheus-style obfuscation (max security Goofyscator)\n"
                 "` .obf_cfg` — Goofyscator config panel (toggles + generator selector)\n"
@@ -4439,28 +4174,9 @@ class HelpView(View):
                 "` .analyze` — deep 6-point report + recommended tool\n"
                 "` .diff` — unified diff between two attached scripts"
             ), inline=False)
-            e.add_field(name="🤖 AI Tools", value=(
-                "` .ai2 <prompt>` — Ollama AI chat (attach files for context)\n"
-                "` .ai <prompt>` — Groq AI chat (attach files for context)\n"
-                "` .explain` — AI explains what the code does\n"
-                "` .fix` — AI fixes broken/deobfuscated code\n"
-                "` .rewrite` — AI rewrites obfuscated code to clean form\n"
-                "` .rename` — AI contextual variable renaming\n"
-                "` .deep` — multi-pass: decode → strip → beautify → AI clean\n"
-                "` .patch` — AI strips protections, watermarks, phone-home\n"
-                "` .dump` — full forensic dump + AI summary\n"
-                "` .scan` — security/malware scanner + AI analysis\n"
-                "` .wat` — ultra-concise one-line AI summary\n"
-                "` .ultra` — Aspect + 2× AI polish\n"
-                "` .ultra2` — Aspect + String Dumper + VM scan → JSON report + AI\n"
-                "` .deobf` — Aspect deobfuscation + AI logic summary"
-            ), inline=False)
             e.add_field(name="🔬 Advanced Deobfuscation", value=(
-                "` .vm` — VM bytecode devirtualizer (opcode lifting + AI)\n"
-                "` .chain` — Aspect/r2 primary · fallback dumpers · AI picks best\n"
                 "` .bulk` — batch up to 5 scripts through Aspect\n"
                 "` .mega` — BETA · batch unlimited files through Aspect\n"
-                "` .megalune` — Lune dump up to 3 files with inline `-- [[ logic ]]` annotations"
             ), inline=False)
             e.set_footer(text="T_W · discord.gg/XEP4KMaCVH · Page 2/2")
             return e
@@ -5445,7 +5161,7 @@ async def on_message(message: discord.Message):
 
         lines.append("\n[ Recommended Tool ]")
         if "Luraph" in obf:
-            lines.append("  → .lph (AI Luraph devirtualizer)")
+            lines.append("  → .lph (Luraph devirtualizer)")
         elif "MoonSec" in obf:
             lines.append("  → .d → MoonSec Disassembler")
         elif "IronBrew" in obf:
@@ -5464,624 +5180,6 @@ async def on_message(message: discord.Message):
             e.description = f"📋 **Analysis** — `{name}` — `{len(out)}` chars"
             e.set_footer(text="T_W")
             await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="analysis.txt"), mention_author=True)
-        finally:
-            try: tmp.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    # ── AI-powered commands (Ollama) ─────────────────────────────────────────
-    # .explain, .fix, .rewrite, .wat, .dump, .scan, .patch, .deep, .ai2
-
-    if starts(".explain"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.explain`.\nAI explains what the code does."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            src = (await fetch_source(job)).decode("utf-8", errors="replace")
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        reply = await _ollama_query(f"Explain this Lua code concisely, highlighting obfuscation, purpose, and key techniques:\n\n{src[:4000]}", system="You are a Lua deobfuscation expert. Explain clearly and concisely.", max_tokens=1000)
-        if len(reply) > 1900:
-            raw_url = await pastefy.upload(http, "explain.txt", reply)
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"💡 **Explain** — `{job['name']}`\n{raw_url}" if raw_url else f"💡 **Explain** — too long"
-        else:
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"💡 **Explain** — `{job['name']}`\n{reply}"
-        e.set_footer(text="T_W")
-        await message.reply(content=message.author.mention, embed=e, mention_author=True)
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    if starts(".fix"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.fix`.\nAI attempts to fix broken/deobfuscated code."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            src = (await fetch_source(job)).decode("utf-8", errors="replace")
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        reply = await _ollama_query(f"Fix this Lua code. Remove errors, fix syntax, complete missing parts. Return ONLY the fixed code without markdown fences:\n\n{src[:6000]}", system="You are a Lua code repair expert. Fix syntax errors, complete broken patterns, return clean working code only.", max_tokens=4096)
-        tmp = TMP / f"{_stamp()}_fix.lua"
-        reply_clean = re.sub(r'^```lua\s*|^```\s*|```\s*$', '', reply, flags=re.MULTILINE).strip()
-        tmp.write_text(reply_clean)
-        try:
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"🔧 **Fix** — `{job['name']}` — `{len(reply_clean)}` bytes"
-            e.set_footer(text="T_W")
-            await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="fixed.lua"), mention_author=True)
-        finally:
-            try: tmp.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    if starts(".rewrite"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.rewrite`.\nAI rewrites obfuscated code to clean readable form."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            src = (await fetch_source(job)).decode("utf-8", errors="replace")
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        reply = await _ollama_query(f"Rewrite this obfuscated Lua code to clean, readable form. Deobfuscate variable names, simplify control flow. Return ONLY the clean code:\n\n{src[:4000]}", system="You are a Lua deobfuscation specialist. Return clean, readable, well-named code only.", max_tokens=4096)
-        reply_clean = re.sub(r'^```lua\s*|^```\s*|```\s*$', '', reply, flags=re.MULTILINE).strip()
-        tmp = TMP / f"{_stamp()}_rewritten.lua"
-        tmp.write_text(reply_clean)
-        try:
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"✏️ **Rewrite** — `{job['name']}` — `{len(reply_clean)}` bytes"
-            e.set_footer(text="T_W")
-            await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="rewritten.lua"), mention_author=True)
-        finally:
-            try: tmp.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    if starts(".wat"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.wat`.\nUltra-concise one-line AI summary."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            src = (await fetch_source(job)).decode("utf-8", errors="replace")
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        reply = await _ollama_query(f"Summarize this Lua code in ONE concise sentence (max 200 chars):\n\n{src[:2000]}", system="You are a Lua expert. Respond with a single short sentence only.", max_tokens=100)
-        e = discord.Embed(color=GOOD, timestamp=datetime.now())
-        e.description = f"❓ **Wat** — `{job['name']}`\n{reply[:500]}"
-        e.set_footer(text="T_W")
-        await message.reply(content=message.author.mention, embed=e, mention_author=True)
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    if starts(".dump"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.dump`.\nFull forensic dump: strings, functions, services, loadstring payloads + AI summary."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            src = (await fetch_source(job)).decode("utf-8", errors="replace")
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        sd = _run_string_dumper(src.encode(), job["name"])
-        sd_text = sd[1].decode() if isinstance(sd[1], bytes) else str(sd[1])
-        tr = _run_lua_tracer(src.encode(), job["name"])
-        tr_text = tr[1].decode() if isinstance(tr[1], bytes) else str(tr[1])
-        ai = await _ollama_query(f"Analyze this Lua script for forensics: identify obfuscation, purpose, hidden behavior, network calls, and any suspicious patterns:\n\n{src[:3000]}", system="You are a Lua forensics expert. Provide concise analysis.", max_tokens=1000)
-        lines = [sd_text, "", tr_text, "", "═" * 60, "  AI Forensics Summary", "═" * 60, "", ai]
-        out = "\n".join(lines)
-        tmp = TMP / f"{_stamp()}_dump.txt"
-        tmp.write_text(out)
-        try:
-            raw_url = await pastefy.upload(http, "dump.txt", out)
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"🗂️ **Dump** — `{job['name']}` — `{len(out)}` chars"
-            if raw_url: e.description += f"\n{raw_url}"
-            e.set_footer(text="T_W")
-            await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="dump.txt"), mention_author=True)
-        finally:
-            try: tmp.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    if starts(".scan"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.scan`.\nSecurity/malware scanner — backdoors, data exfil, persistence."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            src = (await fetch_source(job)).decode("utf-8", errors="replace")
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        threats = []
-        if re.search(r'game:HttpGet\s*\(|game:HttpPost\s*\(', src):
-            threats.append("🌐 HTTP requests (possible data exfil)")
-        if re.search(r'writefile|write_file|savestring', src):
-            threats.append("💾 File write operations")
-        if re.search(r'loadstring\s*\(', src):
-            threats.append("📦 Dynamic code loading (loadstring)")
-        if re.search(r'syn\.request|http_request|request\s*\(', src):
-            threats.append("📡 External request API")
-        if re.search(r'getfenv|setfenv|getgenv', src):
-            threats.append("⚙️ Environment manipulation")
-        if re.search(r'os\.execute|io\.popen', src):
-            threats.append("🚨 Shell execution")
-        if re.search(r'Instance\.new\s*\(\s*["\']RemoteEvent|["\']RemoteFunction', src):
-            threats.append("🔌 Remote event creation")
-        ai = await _ollama_query(f"Security scan this Lua script. List any malware indicators, backdoors, data theft, privilege escalation, or persistence mechanisms:\n\n{src[:3000]}", system="You are a Lua malware analyst. List threats concisely with severity.", max_tokens=1000)
-        lines = ["═" * 60, f"  Security Scan — {job['name']}", "═" * 60, ""]
-        if threats:
-            lines.append(f"[ Automated Detection: {len(threats)} ]")
-            lines.extend(f"  {t}" for t in threats)
-        else:
-            lines.append("[ Automated Detection: no obvious threats ]")
-        lines.extend(["", "─" * 60, "  AI Analysis", "─" * 60, "", ai])
-        out = "\n".join(lines)
-        tmp = TMP / f"{_stamp()}_scan.txt"
-        tmp.write_text(out)
-        try:
-            e = discord.Embed(color=WARN if threats else GOOD, timestamp=datetime.now())
-            e.description = f"🔬 **Scan** — `{job['name']}` — `{len(threats)}` automated flags"
-            e.set_footer(text="T_W")
-            await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="scan.txt"), mention_author=True)
-        finally:
-            try: tmp.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    if starts(".patch"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.patch`.\nAI strips protections, watermarks, phone-home calls, HWID checks."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            src = (await fetch_source(job)).decode("utf-8", errors="replace")
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        cleaned = _anti_tamper_strip(src)
-        reply = await _ollama_query(f"Remove all protections, watermarks, phone-home calls, HWID checks, and anti-tamper from this Lua code. Return ONLY the clean stripped code:\n\n{cleaned[:6000]}", system="You are a Lua protection remover. Strip all licensing, HWID checks, watermarks, phone-home, and anti-tamper. Return only clean code.", max_tokens=4096)
-        reply_clean = re.sub(r'^```lua\s*|^```\s*|```\s*$', '', reply, flags=re.MULTILINE).strip()
-        tmp = TMP / f"{_stamp()}_patched.lua"
-        tmp.write_text(reply_clean)
-        try:
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"🩹 **Patch** — `{job['name']}` — `{len(reply_clean)}` bytes"
-            e.set_footer(text="T_W")
-            await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="patched.lua"), mention_author=True)
-        finally:
-            try: tmp.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    if starts(".deep"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.deep`.\nMulti-pass: decode → strip → beautify → AI clean + rename."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            src = (await fetch_source(job)).decode("utf-8", errors="replace")
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        code = src
-        code = _anti_tamper_strip(code)
-        b64 = _b64_extract(code)
-        if b64:
-            for enc, dec in b64:
-                code = code.replace(enc, dec[:len(enc)] if len(dec) > 3 else enc)
-        reply = await _ollama_query(f"Clean and deobfuscate this Lua code. Rename variables meaningfully, simplify control flow, beautify. Return ONLY the clean code:\n\n{code[:4000]}", system="You are a Lua deobfuscation specialist. Return clean, readable, well-named code only.", max_tokens=4096)
-        reply_clean = re.sub(r'^```lua\s*|^```\s*|```\s*$', '', reply, flags=re.MULTILINE).strip()
-        tmp = TMP / f"{_stamp()}_deep.lua"
-        tmp.write_text(reply_clean)
-        try:
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"🔬 **Deep** — `{job['name']}` — `{len(reply_clean)}` bytes"
-            e.set_footer(text="T_W")
-            await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="deep_cleaned.lua"), mention_author=True)
-        finally:
-            try: tmp.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    if starts(".ai2"):
-        parts = content.split(None, 1)
-        prompt = parts[1].strip() if len(parts) > 1 else ""
-        files_text = ""
-        if message.attachments:
-            for att in message.attachments:
-                if att.size > 1024 * 1024:
-                    continue
-                try:
-                    data = await att.read()
-                    files_text += f"\n--- {att.filename} ---\n{data.decode('utf-8', errors='ignore')[:30000]}\n"
-                except Exception:
-                    pass
-        if not prompt and not files_text:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "الاستخدام: `.ai2 <السؤال>` — يمكنك إرفاق ملفات كسياق.\nذكاء اصطناعي عبر Ollama."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        await react(message, "🕓")
-        full_prompt = prompt
-        if files_text:
-            full_prompt += f"\n\nContext from attached files:\n{files_text}"
-        reply = await _ollama_query(full_prompt, system="You are a helpful AI assistant integrated into a Roblox Lua deobfuscation Discord bot.", max_tokens=2048)
-        await unreact(message, "🕓"); await react(message, "✅")
-        if len(reply) > 1900:
-            raw_url = await pastefy.upload(http, "ai2_response.txt", reply)
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"🤖 **AI2** — response too long\n{raw_url}" if raw_url else "🤖 **AI2** — response too long"
-        else:
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"🤖 **AI2**\n{reply}"
-        e.set_footer(text="T_W")
-        await message.reply(embed=e, mention_author=False)
-        return
-
-    # ── .deobf  — Aspect-powered deobfuscator + AI analysis ──────────────────
-    if starts(".deobf"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.deobf`.\nAspect dumper + AI analysis."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            raw = await fetch_source(job)
-            src = raw.decode("utf-8", errors="replace")
-            name = job["name"]
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        ok, result, took = await asyncio.to_thread(_run_aspect, raw, name)
-        if ok:
-            aspect_out = result.decode("utf-8", errors="ignore") if isinstance(result, bytes) else result
-        else:
-            aspect_out = src[:3000]
-        summary = await _nvidia_query(
-            f"Analyze this deobfuscated Lua code: what does it do, key logic, potential obfuscation left. Be concise:\n\n{aspect_out[:3000]}",
-            system="You are a Lua code analyst. Summarize functionality and logic concisely.",
-            max_tokens=1024,
-        )
-        tmp = TMP / f"{_stamp()}_deobf.lua"
-        tmp.write_text(aspect_out)
-        try:
-            raw_url = await pastefy.upload(http, "deobfuscated.lua", aspect_out)
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"🧬 **Deobf** — `{name}` — `{len(aspect_out)}` bytes\n🤖 {summary[:300]}"
-            if raw_url: e.description += f"\n{raw_url}"
-            e.set_footer(text="T_W")
-            await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="deobfuscated.lua"), mention_author=True)
-        finally:
-            try: tmp.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    # ── .ultra  — Aspect dumper + AI polish ──────────────────────────────────
-    if starts(".ultra"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.ultra`.\nAspect dumper + AI polish."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            raw = await fetch_source(job)
-            src = raw.decode("utf-8", errors="replace")
-            name = job["name"]
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        ok, result, took = await asyncio.to_thread(_run_aspect, raw, name)
-        if ok:
-            code = result.decode("utf-8", errors="ignore") if isinstance(result, bytes) else result
-        else:
-            code = src[:4000]
-        code = _anti_tamper_strip(code)
-        for i in range(2):
-            chunk = code[:4000]
-            reply = await _nvidia_query(
-                f"Clean up this Lua code: fix formatting, rename unclear vars, remove dead code. Return ONLY the cleaned code:\n\n{chunk}",
-                system="Clean up Lua code, fix formatting, return clean code only.",
-                max_tokens=4096,
-            )
-            code = re.sub(r'^```lua\s*|^```\s*|```\s*$', '', reply, flags=re.MULTILINE).strip()
-            if not code:
-                code = chunk
-        tmp = TMP / f"{_stamp()}_ultra.lua"
-        tmp.write_text(code)
-        try:
-            raw_url = await pastefy.upload(http, "ultra.lua", code)
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"⚡ **Ultra** — `{name}` — `{len(code)}` bytes (Aspect + 2× AI)"
-            if raw_url: e.description += f"\n{raw_url}"
-            e.set_footer(text="T_W")
-            await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="ultra.lua"), mention_author=True)
-        finally:
-            try: tmp.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-        try:
-            raw_url = await pastefy.upload(http, "ultra_deobf.lua", code)
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"⚡ **Ultra** — `{job['name']}` — `{len(code)}` bytes (3 AI passes)"
-            if raw_url: e.description += f"\n{raw_url}"
-            e.set_footer(text="T_W")
-            await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="ultra_deobf.lua"), mention_author=True)
-        finally:
-            try: tmp.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    # ── .ultra2  — Aspect + String Dumper + VM JSON + AI summary ────────────
-    if starts(".ultra2"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.ultra2`.\nAspect env log + String Dumper + VM scan → full JSON report + AI summary."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            raw = await fetch_source(job)
-            src = raw.decode("utf-8", errors="replace")
-            name = job["name"]
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-
-        # ── 1. Aspect dumper ──
-        aspect_text = ""
-        ok, result, took = await asyncio.to_thread(_run_aspect, raw, name)
-        if ok:
-            aspect_text = result.decode("utf-8", errors="ignore") if isinstance(result, bytes) else result
-
-        # ── 2. String dumper ──
-        sd_text = ""
-        ok, result, took = await asyncio.to_thread(_run_string_dumper, raw, name)
-        if ok:
-            sd_text = result.decode("utf-8", errors="ignore") if isinstance(result, bytes) else result
-
-        # ── 3. Lua tracer ──
-        tr_text = ""
-        ok, result, took = await asyncio.to_thread(_run_lua_tracer, raw, name)
-        if ok:
-            tr_text = result.decode("utf-8", errors="ignore") if isinstance(result, bytes) else result
-
-        # ── 4. VM / opcode extraction ──
-        opcodes = list(set(re.findall(r'(OP_\w+|opcode|op_\d+|OP_\d+|bytecode|op_table|vm_dispatch|vm_exec)', src, re.IGNORECASE)))
-        vm_refs = list(set(re.findall(r'(VM|vm|VirtualMachine|dispatch|opcode_handler)', src)))
-
-        # ── 5. AI summary ──
-        ai_prompt = f"Analyze this Lua script. Summarize: what it does, obfuscation methods, VM usage, anti-tamper.\n\n{src[:3000]}"
-        if aspect_text:
-            ai_prompt += f"\n\nAspect output (first 1500 chars):\n{aspect_text[:1500]}"
-        summary = await _nvidia_query(ai_prompt, system="You are a Lua forensics analyst. Be concise.", max_tokens=1024)
-
-        # ── 6. Build JSON ──
-        report = _json.dumps({
-            "file": name,
-            "size_bytes": len(raw),
-            "aspect_output": aspect_text[:5000] if aspect_text else "Aspect failed",
-            "string_dumper": sd_text[:3000] if sd_text else "",
-            "lua_tracer": tr_text[:3000] if tr_text else "",
-            "vm_opcodes_found": opcodes,
-            "vm_references": vm_refs,
-            "ai_summary": summary,
-        }, indent=2)
-
-        tmp_json = TMP / f"{_stamp()}_ultra2.json"
-        tmp_json.write_text(report)
-        tmp_lua = TMP / f"{_stamp()}_ultra2.lua"
-        tmp_lua.write_text(aspect_text or src[:3000])
-        try:
-            raw_url = await pastefy.upload(http, "ultra2_report.json", report)
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"🔬 **Ultra2** — `{name}`\n{len(opcodes)} opcodes · {len(vm_refs)} VM refs · {len(raw)} bytes"
-            if raw_url: e.description += f"\n{raw_url}"
-            e.set_footer(text="T_W")
-            files = [
-                discord.File(str(tmp_json), filename="ultra2_report.json"),
-                discord.File(str(tmp_lua), filename="aspect_output.lua"),
-            ] if aspect_text else [discord.File(str(tmp_json), filename="ultra2_report.json")]
-            await message.reply(content=message.author.mention, embed=e, files=files, mention_author=True)
-        finally:
-            try: tmp_json.unlink()
-            except: pass
-            try: tmp_lua.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    # ── .vm  — VM / bytecode devirtualizer (opcode lifting) ───────────────────
-    if starts(".vm"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` مشفراً بـ VM أو الصق رابطاً مباشراً بعد `.vm`.\nBytecode devirtualizer — extracts and lifts VM opcodes."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            raw = await fetch_source(job)
-            src = raw.decode("utf-8", errors="replace")
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        vm_report = []
-        vm_report.append(f"═" * 60)
-        vm_report.append(f"  VM Devirtualization Report — {job['name']}")
-        vm_report.append(f"═" * 60)
-        vm_report.append(f"  Input: {len(src)} chars")
-        opcodes = re.findall(r'(OP_\w+|opcode|op_\d+|OP_\d+|bytecode|op_table)', src, re.IGNORECASE)
-        vm_report.append(f"  Opcode references found: {len(set(opcodes))}")
-        vm_report.append(f"  Unique opcodes: {', '.join(sorted(set(opcodes)))[:200]}")
-        vm_report.append("")
-        ai = await _nvidia_query(
-            f"This Lua code uses a bytecode VM. Analyze and devirtualize it. Identify the VM dispatch loop, extract opcodes, and reconstruct the original code. Here is the script:\n\n{src[:4000]}",
-            system="You are a Lua VM devirtualization expert. Reconstruct original code from VM bytecode. Explain the VM structure then give the deobfuscated code.",
-            max_tokens=4096,
-        )
-        vm_report.append(ai)
-        out = "\n".join(vm_report)
-        tmp = TMP / f"{_stamp()}_vm.txt"
-        tmp.write_text(out)
-        try:
-            raw_url = await pastefy.upload(http, "vm_report.txt", out)
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"🔮 **VM Devirt** — `{job['name']}` — `{len(set(opcodes))}` unique opcodes"
-            if raw_url: e.description += f"\n{raw_url}"
-            e.set_footer(text="T_W")
-            await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="vm_report.txt"), mention_author=True)
-        finally:
-            try: tmp.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    # ── .chain  — Aspect/r2 primary, fallback dumpers, AI picks best ─────────
-    if starts(".chain"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.chain`.\nAspect/r2 primary → fallback dumpers → AI picks best."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            raw = await fetch_source(job)
-            src = raw.decode("utf-8", errors="replace")
-            name = job["name"]
-        except Exception as ex:
-            await message.reply(f"❌ `{_redact(str(ex))}`", mention_author=False); await unreact(message, "🕓"); return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        results = {}
-
-        # ── 1. Aspect (primary) ──
-        try:
-            ok, result, took = await asyncio.to_thread(_run_aspect, raw, name)
-            if ok:
-                text = result.decode("utf-8", errors="ignore") if isinstance(result, bytes) else result
-                results["aspect"] = text
-        except: pass
-
-        # ── 2. main.luau ──
-        try:
-            stamp = _stamp()
-            in_rel = f"bot_tmp/{stamp}.lua"
-            out_rel = f"bot_tmp/{stamp}_out.lua"
-            in_path, out_path = ROOT / in_rel, ROOT / out_rel
-            in_path.write_bytes(raw)
-            ok, reason, took = await asyncio.to_thread(_lune_dump, in_rel, out_rel, None, "lune", 60)
-            if ok:
-                results["main.luau"] = out_path.read_text(errors="ignore")
-            for p in [in_path, out_path]:
-                try: p.unlink()
-                except: pass
-        except: pass
-
-        # ── 3. 45ms ──
-        try:
-            ok, result, took = await asyncio.to_thread(_run_45ms, raw, name)
-            if ok:
-                text = result.decode("utf-8", errors="ignore") if isinstance(result, bytes) else result
-                results["45ms"] = text
-        except: pass
-
-        # ── Pick best: prefer aspect if it produced output ──
-        best_text = results.get("aspect") or results.get("main.luau") or results.get("45ms") or src[:3000]
-        best_name = "aspect" if "aspect" in results else (list(results.keys()) + ["source"])[0]
-
-        ai = await _nvidia_query(
-            f"Briefly analyze this deobfuscated Lua code. What does it do? Any obfuscation remaining? Then return the code as-is at the end:\n\n{best_text[:3000]}",
-            system="You are a Lua analyst. Give a short analysis then return the code.",
-            max_tokens=2048,
-        )
-        final = ai
-        if len(best_text) > 100:
-            final += f"\n\n-- Original output ({best_name}):\n" + best_text[:2000]
-        tmp = TMP / f"{_stamp()}_chain.lua"
-        tmp.write_text(final)
-        try:
-            raw_url = await pastefy.upload(http, "chain_result.lua", final)
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"⛓️ **Chain** — `{name}` — `{len(results)}` engines · Winner: `{best_name}`"
-            if raw_url: e.description += f"\n{raw_url}"
-            e.set_footer(text="T_W")
-            await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="chain_result.lua"), mention_author=True)
         finally:
             try: tmp.unlink()
             except: pass
@@ -6177,71 +5275,6 @@ async def on_message(message: discord.Message):
         try: await warn.delete()
         except: pass
         await unreact(message, "🕓"); await react(message, "✅")
-        return
-
-    # ── .megalune  — Lune dump 3 files with inline logic comments ────────────
-    if starts(".megalune"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق حتى 3 ملفات `.lua`/`.txt` أو روابط مباشرة بعد `.megalune`.\nLune dumper with inline `-- [[ logic ]]` annotations on every line."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        if len(jobs) > 3:
-            await message.reply("❌ Max 3 files for `.megalune`.", mention_author=False)
-            return
-        await react(message, "🕓")
-        sections = []
-        for idx, job in enumerate(jobs):
-            await unreact(message, "🕓"); await react(message, "⏳")
-            try:
-                raw = await fetch_source(job)
-                name = job["name"]
-            except Exception as ex:
-                sections.append(f"-- #{idx+1}: {job['name']} — Error: {_redact(str(ex))}\n")
-                continue
-            stamp = _stamp()
-            in_rel = f"bot_tmp/{stamp}.lua"
-            out_rel = f"bot_tmp/{stamp}_out.lua"
-            in_path, out_path = ROOT / in_rel, ROOT / out_rel
-            in_path.write_bytes(raw)
-            ok, reason, took = await asyncio.to_thread(_lune_dump, in_rel, out_rel, None, "lune", 60)
-            dumped = ""
-            if ok:
-                dumped = out_path.read_text(errors="ignore")
-            for p in [in_path, out_path]:
-                try: p.unlink()
-                except: pass
-            if not dumped:
-                dumped = f"-- main.luau produced no output for {name}\n"
-            lines = dumped.splitlines()
-            if len(lines) > 60:
-                lines = lines[:60]
-                lines.append("-- ... (truncated)")
-            chunk = "\n".join(lines)
-            annotated = await _nvidia_query(
-                f"Annotate each line of this Lua code with `-- [[ short explanation ]]` inline. "
-                f"Return the SAME code with comments added. Be concise per line:\n\n{chunk}",
-                system="Add inline -- [[ logic ]] comments to each line. Return only the annotated code.",
-                max_tokens=4096,
-            )
-            annotated = re.sub(r'^```lua\s*|^```\s*|```\s*$', '', annotated, flags=re.MULTILINE).strip()
-            sections.append(f"-- ═══ #{idx+1}: {name} ═══\n{annotated}\n")
-        out = "\n".join(sections)
-        tmp = TMP / f"{_stamp()}_megalune.lua"
-        tmp.write_text(out)
-        try:
-            raw_url = await pastefy.upload(http, "megalune.lua", out)
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"🌙 **Megalune** — `{len(jobs)}` files — `{len(out)}` bytes"
-            if raw_url: e.description += f"\n{raw_url}"
-            e.set_footer(text="T_W")
-            await message.reply(content=message.author.mention, embed=e, file=discord.File(str(tmp), filename="megalune.lua"), mention_author=True)
-        finally:
-            try: tmp.unlink()
-            except: pass
-        await unreact(message, "⏳"); await react(message, "✅")
         return
 
     # ── .obf2  — Prometheus-style obfuscation panel ──────────────────────────
@@ -7016,57 +6049,6 @@ async def on_message(message: discord.Message):
             await unreact(message, "⏳"); await react(message, "❌")
         return
 
-    # ── .rename  — variable rename via renamer-api.vercel.app ────────────────
-    if starts(".rename"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.rename`."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            src_bytes = await fetch_source(job)
-        except Exception as ex:
-            await message.reply(f"❌ couldn't fetch — `{_redact(str(ex))}`", mention_author=False)
-            await unreact(message, "🕓")
-            return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        try:
-            async with http.post(
-                "https://renamer-api.vercel.app/api/rename",
-                json={"code": src_bytes.decode("utf-8", errors="replace")},
-                headers={"x-api-key": "", "Content-Type": "application/json"},
-                timeout=aiohttp.ClientTimeout(total=30),
-            ) as r:
-                data = await r.json()
-            renamed = data.get("renamedCode") if isinstance(data, dict) else None
-        except Exception as ex:
-            renamed = None
-        if not renamed:
-            await message.reply("❌ rename failed — API returned nothing", mention_author=False)
-            await unreact(message, "⏳"); await react(message, "❌")
-            return
-        data_str   = _stamp_output(renamed)
-        data_bytes = data_str.encode("utf-8")
-        out_fname  = _rand_name("renamed.lua")
-        raw_url    = await pastefy.upload(http, out_fname, data_str)
-        e = discord.Embed(color=GOOD, timestamp=datetime.now())
-        e.description = f"🔡 **Rename** — `{job['name']}`\n`{len(data_bytes)/1024:.1f} KB`"
-        if raw_url: e.description += f"\n{raw_url}"
-        e.set_footer(text="T_W")
-        tmp = TMP / f"__ren_{_stamp()}.lua"
-        tmp.write_bytes(data_bytes)
-        try:
-            await message.reply(embed=e, file=discord.File(str(tmp), filename=out_fname), mention_author=False)
-        finally:
-            try: tmp.unlink()
-            except OSError: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
     # ── .byp  — bypass a link via fi8.bot-hosting.net ───────────────────────
     if starts(".byp"):
         parts = content.split(None, 1)
@@ -7315,226 +6297,7 @@ async def on_message(message: discord.Message):
         await unreact(message, "⏳"); await react(message, "✅")
         return
 
-    # ── .relua  — universal Lua deobfuscation via RELUA API ─────────────────
-    if starts(".relua"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = (
-                "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.relua`.\n"
-                "Universal Lua deobfuscator."
-            )
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            src_bytes = await fetch_source(job)
-        except Exception as ex:
-            await message.reply(f"❌ couldn't fetch — `{_redact(str(ex))}`", mention_author=False)
-            await unreact(message, "🕓")
-            return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        code = src_bytes.decode("utf-8", errors="ignore")
-
-        cfg = _get_relua2_cfg(message.channel.id)
-        payload = {"code": code} | cfg
-
-        result = None
-        last_err = "no response"
-        for attempt in range(5):
-            try:
-                async with http.post(
-                    "https://backshift-striking-tall.ngrok-free.dev/api/process",
-                    headers={
-                        "X-API-Key": "",
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
-                    timeout=aiohttp.ClientTimeout(total=60),
-                ) as r:
-                    data = await r.json()
-                if isinstance(data, dict):
-                    if data.get("success") and data.get("output"):
-                        result = data["output"]
-                        result = re.sub(
-                            r"(?s)^--\s*Korvahub[^\n]*\n.*?^--\s*\}\s*\n",
-                            "", result, count=1, flags=re.MULTILINE,
-                        )
-                        break
-                    last_err = data.get("output") or data.get("error") or str(data)
-                    last_err = re.sub(r"\x1b\[[0-9;]*m", "", last_err)
-                    last_err = last_err.replace("\x00", "").strip()[:1500]
-                else:
-                    last_err = "unexpected response format"
-                break
-            except Exception as ex:
-                last_err = str(ex)[:200]
-                break
-
-        if not result:
-            e = discord.Embed(color=BAD, timestamp=datetime.now())
-            e.description = f"🧩 **RELua** — `{job['name']}`\n```\n{last_err}\n```"
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            await unreact(message, "⏳"); await react(message, "❌")
-            return
-
-        data_str   = _stamp_output(result)
-        data_bytes = data_str.encode("utf-8")
-        out_fname  = _rand_name("relua.lua")
-        raw_url    = await pastefy.upload(http, out_fname, data_str)
-        e = discord.Embed(color=GOOD, timestamp=datetime.now())
-        e.description = (
-            f"🧩 **RELua** — `{job['name']}`\n"
-            f"`{len(data_str.splitlines()):,} lines` · `{len(data_bytes)/1024:.1f} KB`"
-        )
-        if raw_url: e.description += f"\n{raw_url}"
-        e.set_footer(text="T_W")
-        tmp = TMP / f"__relua_{_stamp()}.lua"
-        tmp.write_bytes(data_bytes)
-        try:
-            await message.reply(
-                content=message.author.mention, embed=e,
-                file=discord.File(str(tmp), filename=out_fname), mention_author=True,
-            )
-        finally:
-            try: tmp.unlink()
-            except OSError: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    # ── .relua2_cfg  — view / toggle relua2 settings ────────────────────────
-    if starts(".relua2_cfg"):
-        cfg = _get_relua2_cfg(message.channel.id)
-        parts = content.split()
-        if len(parts) == 1:
-            lines = "\n".join(f"`{k}` = `{v}`" for k, v in cfg.items())
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.title = "RELua2 Config"
-            e.description = lines or "_(defaults)_"
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        key = parts[1].lower().replace("-", "_")
-        if key not in RELUA2_DEFAULT_CFG:
-            e = discord.Embed(color=WARN)
-            e.description = f"مفتاح غير معروف `{key}`"
-            await message.reply(embed=e, mention_author=False)
-            return
-        if len(parts) >= 3:
-            val = parts[2].lower()
-            if isinstance(RELUA2_DEFAULT_CFG[key], bool):
-                cfg[key] = val in ("true", "1", "on", "yes")
-            else:
-                try:
-                    cfg[key] = type(RELUA2_DEFAULT_CFG[key])(val)
-                except:
-                    cfg[key] = RELUA2_DEFAULT_CFG[key]
-        else:
-            cfg[key] = not cfg[key]
-        e = discord.Embed(color=GOOD, timestamp=datetime.now())
-        e.description = f"`.relua2` `{key}` → `{cfg[key]}`"
-        e.set_footer(text="T_W")
-        await message.reply(embed=e, mention_author=False)
-        return
-
-    # ── .relua2  — alternative RELUA API (ngrok) ────────────────────────────
-    if starts(".relua2"):
-        jobs = await gather_jobs(message)
-        if not jobs:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = (
-                "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.relua2`.\n"
-                "Alternative RELUA backend (ngrok)."
-            )
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        job = jobs[0]
-        await react(message, "🕓")
-        try:
-            src_bytes = await fetch_source(job)
-        except Exception as ex:
-            await message.reply(f"❌ couldn't fetch — `{_redact(str(ex))}`", mention_author=False)
-            await unreact(message, "🕓")
-            return
-        await unreact(message, "🕓"); await react(message, "⏳")
-        code = src_bytes.decode("utf-8", errors="ignore")
-
-        # Build request payload with per-channel config merged
-        cfg = _get_relua2_cfg(message.channel.id)
-        payload = {"code": code} | cfg
-
-        result = None
-        last_err = "no response"
-        for attempt in range(5):
-            try:
-                async with http.post(
-                    "https://backshift-striking-tall.ngrok-free.dev/api/process",
-                    headers={
-                        "X-API-Key": "",
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
-                    timeout=aiohttp.ClientTimeout(total=60),
-                ) as r:
-                    data = await r.json()
-                if isinstance(data, dict):
-                    if data.get("success") and data.get("output"):
-                        result = data["output"]
-                        # Strip Korvahub header comment block
-                        result = re.sub(
-                            r"(?s)^--\s*Korvahub[^\n]*\n.*?^--\s*\}\s*\n",
-                            "", result, count=1, flags=re.MULTILINE,
-                        )
-                        break
-                    last_err = data.get("output") or data.get("error") or str(data)
-                    # Strip ANSI / control chars
-                    last_err = re.sub(r"\x1b\[[0-9;]*m", "", last_err)
-                    last_err = last_err.replace("\x00", "").strip()[:1500]
-                else:
-                    last_err = "unexpected response format"
-                break
-            except Exception as ex:
-                last_err = str(ex)[:200]
-                break
-
-        if not result:
-            e = discord.Embed(color=BAD, timestamp=datetime.now())
-            e.description = f"🧩 **RELua2** — `{job['name']}`\n```\n{last_err}\n```"
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            await unreact(message, "⏳"); await react(message, "❌")
-            return
-
-        data_str   = _stamp_output(result)
-        data_bytes = data_str.encode("utf-8")
-        out_fname  = _rand_name("relua2.lua")
-        raw_url    = await pastefy.upload(http, out_fname, data_str)
-        e = discord.Embed(color=GOOD, timestamp=datetime.now())
-        e.description = (
-            f"🧩 **RELua2** — `{job['name']}`\n"
-            f"`{len(data_str.splitlines()):,} lines` · `{len(data_bytes)/1024:.1f} KB`\n"
-            "-# T_W RELua2"
-        )
-        if raw_url: e.description += f"\n{raw_url}"
-        e.set_footer(text="T_W")
-        tmp = TMP / f"__relua2_{_stamp()}.lua"
-        tmp.write_bytes(data_bytes)
-        try:
-            await message.reply(
-                content=message.author.mention, embed=e,
-                file=discord.File(str(tmp), filename=out_fname), mention_author=True,
-            )
-        finally:
-            try: tmp.unlink()
-            except OSError: pass
-        await unreact(message, "⏳"); await react(message, "✅")
-        return
-
-    # ── .lph  — LPH AI Devirtualizer (deobfuscator.py) ─────────────────────
+    # ── .lph  — LPH Devirtualizer (deobfuscator.py) ─────────────────────
     if starts(".lph ") or starts(".lph\n") or message.content.strip() == ".lph":
 
         uid = message.author.id
@@ -7552,7 +6315,7 @@ async def on_message(message: discord.Message):
             e = discord.Embed(color=ACCENT, timestamp=datetime.now())
             e.description = (
                 "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.lph`.\n"
-                "AI-powered Luraph devirtualization (deobfuscator.py)."
+                "Luraph devirtualization (deobfuscator.py)."
             )
             e.set_footer(text="T_W")
             await message.reply(embed=e, mention_author=False)
@@ -7600,13 +6363,14 @@ async def on_message(message: discord.Message):
         e = discord.Embed(color=GOOD, timestamp=datetime.now())
         e.description = (
             f"🧩 **LPH** — `{job['name']}`\n"
-            f"`{took:.2f}s` · AI-powered Luraph devirtualization\n"
-            "-# T_W LPH AI Devirtualizer"
+            f"`{took:.2f}s` · Luraph devirtualization\n"
+            "-# T_W LPH Devirtualizer"
         )
         e.set_footer(text="T_W")
         await message.reply(content=message.author.mention, embed=e, files=files, mention_author=True)
-        for p in files:
-            try: p.unlink()
+        for f in files:
+            f.close()
+            try: pathlib.Path(f.fp.name).unlink()
             except OSError: pass
         await unreact(message, "⏳"); await react(message, "✅")
         return
@@ -8163,47 +6927,6 @@ async def on_message(message: discord.Message):
         e.description = desc
         e.set_footer(text="T_W")
         await message.reply(embed=e, mention_author=False)
-        return
-
-    # ── .aicfg  — AI model / settings panel ──────────────────────────────────
-    if starts(".aicfg"):
-        parts = content.split(None, 1)
-        arg = parts[1].strip().lower() if len(parts) > 1 else ""
-        if arg:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            if arg in ("list", "ls", "models"):
-                lines = []
-                for m in _AI_MODELS:
-                    mark = "▶ " if m == _ai_cfg["model"] else "• "
-                    lines.append(f"{mark}`{m}`")
-                e.title = "🤖 NVIDIA Models"
-                e.description = (
-                    f"Current: `{_ai_cfg['model']}`\n\n"
-                    + "\n".join(lines)
-                    + "\n\nUse `.aicfg <model-id>` to set any model, or `.aicfg` for the panel."
-                )
-            elif arg in ("reset", "default", "resetdefault"):
-                _ai_cfg["model"] = "deepseek-ai/deepseek-v4-flash-0731"
-                _save_ai_cfg()
-                e.description = f"✅ Model reset to `{_ai_cfg['model']}`"
-            else:
-                model_id = parts[1].strip()
-                if not model_id.replace("/", "").replace(".", "").replace("-", "").replace("_", "").isalnum():
-                    e.description = "معرّف النموذج غير صالح — مثال: `.aicfg meta/llama-3.3-70b-instruct`"
-                else:
-                    _ai_cfg["model"] = model_id
-                    _save_ai_cfg()
-                    e.color = GOOD
-                    e.description = (
-                        f"✅ Model set to `{_ai_cfg['model']}`\n"
-                        f"Use `.aicfg list` to see presets, or `.aicfg` for the full panel."
-                    )
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        panel = AICfgPanel()
-        panel_msg = await message.reply(embed=panel.build_embed(), view=panel, mention_author=False)
-        panel.message = panel_msg
         return
 
     # ── .luraphdeobf  — Luau VMP / Luraph v14.x devirtualizer (BETA) ──────────
@@ -8967,53 +7690,6 @@ async def on_message(message: discord.Message):
         panel.message = panel_msg
         return
 
-    # ── .ai  — NVIDIA AI chat (with optional file context) ──────────────────
-    if starts(".ai"):
-        parts = content.split(None, 1)
-        prompt = parts[1].strip() if len(parts) > 1 else ""
-        files_text = ""
-        if message.attachments:
-            for att in message.attachments:
-                if att.size > 1024 * 1024:
-                    continue
-                try:
-                    data = await att.read()
-                    text = data.decode("utf-8", errors="ignore")[:50000]
-                    files_text += f"\n--- {att.filename} ---\n{text}\n"
-                except Exception:
-                    pass
-        if not prompt and not files_text:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = "الاستخدام: `.ai <السؤال>` — يمكنك إرفاق ملفات كسياق."
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        await react(message, "🕓")
-        try:
-            reply = await _nvidia_query(prompt, "You are a helpful AI assistant integrated into a Roblox Lua deobfuscation Discord bot. Answer concisely and accurately.", 2048)
-            if reply.startswith("NVIDIA request failed") or reply.startswith("NVIDIA API key"):
-                raise RuntimeError(reply)
-        except Exception as ex:
-            await unreact(message, "🕓"); await react(message, "❌")
-            e = discord.Embed(color=BAD, timestamp=datetime.now())
-            e.description = f"🤖 **NVIDIA AI** — request failed\n```\n{_redact(str(ex))}\n```"
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-            return
-        await unreact(message, "🕓"); await react(message, "✅")
-        if len(reply) > 1900:
-            raw_url = await pastefy.upload(http, "ai_response.txt", reply)
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"🤖 **Groq AI** — response too long, uploaded\n{raw_url}" if raw_url else "🤖 **Groq AI** — response too long"
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-        else:
-            e = discord.Embed(color=GOOD, timestamp=datetime.now())
-            e.description = f"🤖 **Groq AI**\n{reply}"
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False)
-        return
-
     # ── .help3  — alt dumpers / MoonVeil / admin ─────────────────────────────
     if starts(".help3"):
         e = discord.Embed(color=ACCENT, timestamp=datetime.now())
@@ -9091,7 +7767,7 @@ async def on_message(message: discord.Message):
         e = discord.Embed(color=ACCENT, timestamp=datetime.now())
         e.title = "T_W — المساعدة"
         e.description = (
-            "`.allenv` — تشغيل سكربت واحد على كل البيئات المختارة\n\n`.allenvcfg` — اختيار البيئات (للإدارة): `.allenvcfg all` أو أسماء محددة\n\n`.allenvgrant` — السماح لمستخدمين باستخدام `.allenv` (للإدارة)\n\n`.allenvrevoke` — إلغاء سماح مستخدمين بـ `.allenv` (للإدارة)\n\n`.accesslist` — عرض المسموح لهم بالبوت وبـ `.allenv` (للإدارة)\n\n`.d` — اختيار لوحة فك التشفير المناسبة\n\n`.6vms` — جامع بيئة T_W V2 (يدخل الطابور)\n\n`.lua` — استخراج النصوص + تتبع Lua\n\n`.l` — فك تشفير بثلاث طرق (main.luau + aspect)\n\n`.r` — جامع بيئة Revea\n\n`.r2` — جامع بيئة Aspect (نسخة أفضل من Revea)\n\n`.l2` — جامع بيئة 6VDumper\n\n`.25ms` — جامع بيئة 25ms\n\n`.45ms` — جامع بيئة 45ms\n\n`.deobf` — جامع Aspect مع تحليل بالذكاء الاصطناعي\n\n`.ultra` — جامع Aspect مع تحسين مضاعف بالذكاء الاصطناعي\n\n`.ultra2` — Aspect + استخراج النصوص + فحص VM + ذكاء اصطناعي\n\n`.vm` — تقرير فك تشفير VM والبايت كود\n\n`.chain` — تشغيل عدة جامعات والذكاء الاصطناعي يختار الأفضل\n\n`.bulk` — فك تشفير دفعة حتى 5 سكربتات\n\n`.mega` — فك تشفير دفعات تجريبي (بدون حد)\n\n`.megalune` — تفريغ Lune مع تعليقات توضح المنطق\n\n`.decode` — فك ترميز شامل لكل الطبقات\n\n`.xor` — فك XOR بالتجربة المتكررة\n\n`.b64` — البحث عن base64 وفكه\n\n`.hex` — فك رموز hex بصيغة \\xNN\n\n`.anti` — إزالة أنماط الحماية من التلاعب والتعطيل\n\n`.loadstring` — استخراج حمولات loadstring\n\n`.diff` — عرض الفرق بين سكربتين\n\n`.convert` — تحويل بين Lua 5.1 و Luau\n\n`.analyze` — تحليل معمق من 6 نقاط مع توصية\n\n`.explain` — الذكاء الاصطناعي يشرح الكود\n\n`.fix` — الذكاء الاصطناعي يصلح الكود المكسور أو المفكوك\n\n`.rewrite` — الذكاء الاصطناعي يعيد كتابة الكود المشفر بشكل نظيف\n\n`.wat` — ملخص سطر واحد بالذكاء الاصطناعي\n\n`.dump` — تفريغ تحليلي كامل مع ذكاء اصطناعي\n\n`.scan` — فحص أمني وكشف البرمجيات الخبيثة\n\n`.patch` — الذكاء الاصطناعي يزيل الحمايات والعلامات المائية\n\n`.deep` — فك متعدد المراحل ثم تنظيف وإعادة تسمية\n\n`.ai2` — محادثة ذكاء اصطناعي عامة (Ollama)\n\n`.ai` — محادثة ذكاء اصطناعي NVIDIA\n\n`.aicfg` — لوحة إعدادات نموذج الذكاء الاصطناعي\n\n`.detect` — كشف نوع أداة التشفير\n\n`.get` — جلب رابط كملف\n\n`.upload` — رفع إلى pastefy والحصول على رابط خام\n\n`.minify` — ضغط الكود عبر DarkLua\n\n`.beautify` — تنسيق الكود عبر DarkLua\n\n`.rename` — إعادة تسمية المتغيرات\n\n`.byp` — تخطي روابط Linkvertise و Lootlink\n\n`.delta` — تخطي روابط loot.link و Delta\n\n`.tokens` — معرفة رصيد التوكنات\n\n`.status` — حالة الطابور والعمال"
+            "`.allenv` — تشغيل سكربت واحد على كل البيئات المختارة\n\n`.allenvcfg` — اختيار البيئات (للإدارة): `.allenvcfg all` أو أسماء محددة\n\n`.allenvgrant` — السماح لمستخدمين باستخدام `.allenv` (للإدارة)\n\n`.allenvrevoke` — إلغاء سماح مستخدمين بـ `.allenv` (للإدارة)\n\n`.accesslist` — عرض المسموح لهم بالبوت وبـ `.allenv` (للإدارة)\n\n`.d` — اختيار لوحة فك التشفير المناسبة\n\n`.6vms` — جامع بيئة T_W V2 (يدخل الطابور)\n\n`.lua` — استخراج النصوص + تتبع Lua\n\n`.l` — فك تشفير بثلاث طرق (main.luau + aspect)\n\n`.r` — جامع بيئة Revea\n\n`.r2` — جامع بيئة Aspect (نسخة أفضل من Revea)\n\n`.l2` — جامع بيئة 6VDumper\n\n`.25ms` — جامع بيئة 25ms\n\n`.45ms` — جامع بيئة 45ms\n\n`.bulk` — فك تشفير دفعة حتى 5 سكربتات\n\n`.mega` — فك تشفير دفعات تجريبي (بدون حد)\n\n`.decode` — فك ترميز شامل لكل الطبقات\n\n`.xor` — فك XOR بالتجربة المتكررة\n\n`.b64` — البحث عن base64 وفكه\n\n`.hex` — فك رموز hex بصيغة \\xNN\n\n`.anti` — إزالة أنماط الحماية من التلاعب والتعطيل\n\n`.loadstring` — استخراج حمولات loadstring\n\n`.diff` — عرض الفرق بين سكربتين\n\n`.convert` — تحويل بين Lua 5.1 و Luau\n\n`.analyze` — تحليل معمق من 6 نقاط مع توصية\n\n`.detect` — كشف نوع أداة التشفير\n\n`.get` — جلب رابط كملف\n\n`.upload` — رفع إلى pastefy والحصول على رابط خام\n\n`.minify` — ضغط الكود عبر DarkLua\n\n`.beautify` — تنسيق الكود عبر DarkLua\n\n`.byp` — تخطي روابط Linkvertise و Lootlink\n\n`.delta` — تخطي روابط loot.link و Delta\n\n`.tokens` — معرفة رصيد التوكنات\n\n`.status` — حالة الطابور والعمال"
         )
         e.set_footer(text="T_W · .help2 / .help3 · discord.gg/XEP4KMaCVH")
         await message.reply(embed=e, mention_author=False)
@@ -9124,17 +7800,10 @@ async def on_message(message: discord.Message):
                 "  [+] New instruction-level constant resolver\n"
                 "  [+] Handles nested VM environments\n"
                 "  [+] Auto-fallback on unknown constant types\n\n"
-                "─ 🤖 AI OVERHAUL\n"
-                "  [+] .aicfg — switch NVIDIA models live (deepseek, llama, mistral, qwen, phi...)\n"
-                "  [+] Pick model, temperature, max tokens & thinking from a panel\n"
-                "  [+] AI devirtualizer + .ultra/.vm/.chain/.bulk use your selected model\n"
-                "  [+] Up to 3× NVIDIA AI passes in the .ultra pipeline\n\n"
                 "─ 🆕 NEW COMMANDS\n"
-                "  [+] .aicfg — AI model switcher panel\n"
                 "  [+] .lphv3 — LPH V3 optimized string dumper\n"
                 "  [+] .simplespy — SimpleSpy v3 RemoteSpy generator\n"
                 "  [+] .funcdumper — FunctionDecompiler (xAPI fork) builder\n"
-                "  [+] .ultra .vm .chain .bulk .deobf — full AI deobf pipeline\n\n"
                 "─ ⚙️ ENGINE & STABILITY\n"
                 "  [+] Multi-worker queue + per-user pacing\n"
                 "  [+] HTTPS-only source validation + private IP blocking\n"
@@ -9156,7 +7825,7 @@ async def on_message(message: discord.Message):
         e = discord.Embed(color=ACCENT, timestamp=datetime.now())
         e.title = "T_W — المساعدة 2 · Luraph والأدوات المتخصصة"
         e.description = (
-            "`.lph` — فك تشفير Luraph بالذكاء الاصطناعي\n\n`.lphv2` — Luraph V2: كاسر الحماية وجامع VM\n\n`.lphv3` — LPH V3: جامع نصوص محسّن\n\n`.lphv5` — فك تشفير Luraph 14.7 و 14.8\n\n`.luarmor` — مسجل HTTP لـ Luarmor v1/v2/v3\n\n`.luarmor2` — مسجل Luarmor 2 مع إعادة بناء المصدر\n\n`.luraphdeobf` — فك VM لـ Luraph مع مسجل وقت التشغيل\n\n`.luraphdeobf2` — ثوابت Luraph الثابتة لكل دالة\n\n`.ironveil` — فك تشفير IronVeil\n\n`.relua` — فك تشفير شامل عبر واجهة RELUA\n\n`.relua2` — فك تشفير عبر خادم RELUA بديل\n\n`.relua2_cfg` — إعدادات relua2 لكل قناة\n\n`.unveilr` — مسجل بيئة UnveilR\n\n`.unluac` — فك بايت كود Lua 5.1\n\n`.funcdumper` — سكربت FunctionDecompiler للمنفّذ\n\n`.funcdumper2` — جامع بنية اللعبة والثغرات\n\n`.simplespy` — مولد SimpleSpy لمراقبة الـ Remote\n\n`.keyforge` — فك تتبع VM لـ KeyForge (ForgeVM)\n\n`.junkie` — جلب سكربت junkie\n\n`.obscura` — التقاط حمولة Obscura\n\n`.luaprot` — جلب حمولة LuaProt V2 المحمية\n\n`.obf2` — لوحة تشفير بأسلوب Prometheus\n\n`.obf` — تشفير عبر واجهة Goofyscator\n\n`.obf_cfg` — لوحة إعدادات التشفير\n\n`.darklua` — لوحة معالجة DarkLua\n\n`.cfg` — لوحة إعدادات جامع 25ms\n\n`.httpspy` — سكربت تتبع طلبات HTTP\n\n`.antienv` — سكربت بيئة مضاد للتلاعب والتصحيح\n\n`.mv_moonveil` — MoonVeil: بناء أداة التتبع\n\n`.mv_trace` — MoonVeil: إعادة البناء من التتبع\n\n`.moonveildeobf` — MoonVeil: فك كامل\n\n`.mv_cfg` — لوحة إعدادات MoonVeil\n\n`.mv_status` — حالة جلسة MoonVeil\n\n`.mv_abort` — إلغاء جلسة MoonVeil"
+            "`.lph` — فك تشفير Luraph\n\n`.lphv2` — Luraph V2: كاسر الحماية وجامع VM\n\n`.lphv3` — LPH V3: جامع نصوص محسّن\n\n`.lphv5` — فك تشفير Luraph 14.7 و 14.8\n\n`.luarmor` — مسجل HTTP لـ Luarmor v1/v2/v3\n\n`.luarmor2` — مسجل Luarmor 2 مع إعادة بناء المصدر\n\n`.luraphdeobf` — فك VM لـ Luraph مع مسجل وقت التشغيل\n\n`.luraphdeobf2` — ثوابت Luraph الثابتة لكل دالة\n\n`.ironveil` — فك تشفير IronVeil\n\n`.unveilr` — مسجل بيئة UnveilR\n\n`.unluac` — فك بايت كود Lua 5.1\n\n`.funcdumper` — سكربت FunctionDecompiler للمنفّذ\n\n`.funcdumper2` — جامع بنية اللعبة والثغرات\n\n`.simplespy` — مولد SimpleSpy لمراقبة الـ Remote\n\n`.keyforge` — فك تتبع VM لـ KeyForge (ForgeVM)\n\n`.junkie` — جلب سكربت junkie\n\n`.obscura` — التقاط حمولة Obscura\n\n`.luaprot` — جلب حمولة LuaProt V2 المحمية\n\n`.obf2` — لوحة تشفير بأسلوب Prometheus\n\n`.obf` — تشفير عبر واجهة Goofyscator\n\n`.obf_cfg` — لوحة إعدادات التشفير\n\n`.darklua` — لوحة معالجة DarkLua\n\n`.cfg` — لوحة إعدادات جامع 25ms\n\n`.httpspy` — سكربت تتبع طلبات HTTP\n\n`.antienv` — سكربت بيئة مضاد للتلاعب والتصحيح\n\n`.mv_moonveil` — MoonVeil: بناء أداة التتبع\n\n`.mv_trace` — MoonVeil: إعادة البناء من التتبع\n\n`.moonveildeobf` — MoonVeil: فك كامل\n\n`.mv_cfg` — لوحة إعدادات MoonVeil\n\n`.mv_status` — حالة جلسة MoonVeil\n\n`.mv_abort` — إلغاء جلسة MoonVeil"
         )
         e.set_footer(text="T_W · .help / .help3 · discord.gg/XEP4KMaCVH")
         await message.reply(embed=e, mention_author=False)

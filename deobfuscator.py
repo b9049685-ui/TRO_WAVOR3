@@ -313,7 +313,7 @@ def main():
         input_file = input("> ").strip().strip('"').strip("'")
 
     if not input_file or not os.path.exists(input_file):
-        print("[X] File not found"); input("Press Enter..."); sys.exit(1)
+        print("[X] File not found"); sys.exit(1)
 
     with open(input_file, 'r', encoding='utf-8', errors='ignore') as f:
         script = f.read()
@@ -348,7 +348,7 @@ def main():
     print(f"[*] AI: {'yes' if result.get('ai_analysis') else 'no (no API key)'}")
     print(f"[*] Time: {result.get('elapsed', 0):.2f}s")
     print("[+] Done!")
-    input("Press Enter...")
+    if sys.stdin.isatty(): input("Press Enter...")
 
 
 if __name__ == "__main__":
