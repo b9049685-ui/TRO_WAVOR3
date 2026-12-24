@@ -50,7 +50,7 @@ async def setup():
     bot.http = aiohttp.ClientSession()
     bot.bot.wait_until_ready = AsyncMock()
     bot.bot._connection.user = MagicMock(id=1, name="test")
-    bot._load_token_data(); bot._load_keys(); bot._premium_data()
+    bot._load_token_data(); bot._load_keys();
     await bot._spawn_workers()
 
 async def run(cmd, atts=True, wait=int(os.environ.get("WAIT","20"))):

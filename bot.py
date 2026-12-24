@@ -84,7 +84,7 @@ ENGINE_CFG = EngineConfig()
 # Worker pool management
 WORKER_POOL: Dict[int, asyncio.Task] = {}
 WORKER_STATS: Dict[int, WorkerStats] = {}
-WORKER_COUNT = 3  # number of concurrent workers
+WORKER_COUNT = 1  # one job at a time: each engine may use up to ALLENV_MEM_LIMIT_MB
 QUEUE_CAPACITY = ENGINE_CFG.queue_capacity
 
 # Per-user pacing
@@ -325,26 +325,19 @@ def _is_owner(member: discord.User | discord.Member | None) -> bool:
 # ── Token / Premium / Blacklist / Key System ──────────────────────────────────
 
 BOOSTER_ROLE_ID = 1526146377480929330
-PREMIUM_ROLE_ID = 1527849762852831483
 
-MAX_TOKENS = 100
-NEW_USER_TOKENS = 5
-TOKEN_RESET_INTERVAL = 3600
-TOKENS_PER_RESET = 2
-BOOSTER_REFUND_INTERVAL = 180
-BOOSTER_REFUND_AMOUNT = 10
-GIVE_COOLDOWN = 10800
-GIVE_MAX = 100
+USER_TOKENS = 10                # every user starts with this many
+TOKEN_REFILL_AFTER = 30 * 60    # refilled this long after the balance runs out
+GIVE_MAX = 10                   # most an admin can hand out per .give / key
 BLACKLIST_MAX = 3600
 
 TOKEN_FILE        = DATA_DIR / "tokens.json"
 BLACKLIST_FILE    = DATA_DIR / "blacklist.json"
 GIVE_COOLDOWN_FILE = DATA_DIR / "give_cooldown.json"
 KEY_FILE          = DATA_DIR / "keys.json"
-PREMIUM_FILE      = DATA_DIR / "premium.json"
 TOS_FILE          = DATA_DIR / "tos_accepted.json"
 
-TOKEN_COMMANDS = {'.lua', '.l', '.r', '.r2', '.l2', '.25ms', '.unveilr', '.d', '.ironveil', '.unluac', '.relua', '.relua2', '.lph', '.lphv2', '.lphv3', '.lphv5', '.luarmor', '.luarmor2', '.45ms', '.6vms', '.help3', '.kolenv', '.mimic', '.old45ms', '.flamecoder', '.pengue', '.polyester', '.promdeobf', '.promdeobf2', '.zala', '.oldlarry', '.mimic2', '.moondeobf', '.aspect', '.unveilkitty', '.moonveildeobf', '.decompiler', '.disassembler', '.devirtualize', '.decode', '.xor', '.b64', '.hex', '.analyze', '.explain', '.fix', '.convert', '.deep', '.rewrite', '.dump', '.scan', '.wat', '.anti', '.loadstring', '.patch', '.diff', '.ai2', '.ultra', '.ultra2', '.vm', '.chain', '.bulk', '.mega', '.megalune', '.deobf', '.obf2', '.antienv', '.funcdumper', '.simplespy', '.luraphdeobf', '.luraphdeobf2', '.aicfg', '.keyforge', '.status', '.allenv', '.allenvcfg', '.allenvgrant', '.allenvrevoke'}
+TOKEN_COMMANDS = {'.lua', '.l', '.r', '.r2', '.l2', '.25ms', '.unveilr', '.d', '.ironveil', '.unluac', '.relua', '.relua2', '.lph', '.lphv2', '.lphv3', '.lphv5', '.luarmor', '.45ms', '.6vms', '.help3', '.kolenv', '.mimic', '.old45ms', '.flamecoder', '.pengue', '.polyester', '.promdeobf', '.promdeobf2', '.zala', '.oldlarry', '.mimic2', '.moondeobf', '.aspect', '.unveilkitty', '.decompiler', '.disassembler', '.devirtualize', '.decode', '.xor', '.b64', '.hex', '.analyze', '.explain', '.fix', '.convert', '.deep', '.rewrite', '.dump', '.scan', '.wat', '.anti', '.loadstring', '.patch', '.diff', '.ai2', '.ultra', '.ultra2', '.vm', '.chain', '.bulk', '.mega', '.megalune', '.deobf', '.obf2', '.antienv', '.funcdumper', '.simplespy', '.aicfg', '.keyforge', '.status', '.allenv', '.allenvcfg', '.allenvgrant', '.allenvrevoke'}
 _token_store = {}
 _blacklist_store = {}
 _give_cd_store = {}
@@ -433,29 +426,6 @@ def _load_allenv_state() -> dict:
     return {"selected": selected, "allowed_users": allowed_ids, "output_mode": mode}
 
 ALLENV_STATE = _load_allenv_state()
-
-# ── bot access list (who may use the bot at all; separate from .allenv list) ──
-BOT_ACCESS_FILE = DATA_DIR / "bot_access.json"
-
-def _load_bot_access() -> list:
-    raw = _load_store(BOT_ACCESS_FILE, {})
-    ids = []
-    for value in (raw.get("users", []) if isinstance(raw, dict) else []):
-        try:
-            uid = int(value)
-            if uid > 0 and uid not in ids:
-                ids.append(uid)
-        except (TypeError, ValueError):
-            continue
-    return ids
-
-BOT_ACCESS_USERS = _load_bot_access()
-
-def _save_bot_access() -> None:
-    _save_store(BOT_ACCESS_FILE, {"users": BOT_ACCESS_USERS})
-
-def _can_use_bot(member) -> bool:
-    return _is_admin(member) or member.id in BOT_ACCESS_USERS
 
 def _save_allenv_state() -> None:
     _save_store(ALLENV_SETTINGS_FILE, ALLENV_STATE)
@@ -665,51 +635,12 @@ def _parse_duration(text: str) -> int | None:
             "s": 1, "sec": 1, "secs": 1, "second": 1, "seconds": 1}
     return val * mult.get(unit, 86400)
 
-_premium_store = None
-
-def _premium_data():
-    global _premium_store
-    if _premium_store is None:
-        _premium_store = _load_store(PREMIUM_FILE, {})
-    return _premium_store
-
-def _grant_premium(user_id, duration_sec=None):
-    """Grant premium (stored locally, independent of Discord roles). None = permanent."""
-    d = _premium_data()
-    uid = str(user_id)
-    d[uid] = None if duration_sec is None else time.time() + duration_sec
-    _save_store(PREMIUM_FILE, d)
-
-def _revoke_premium(user_id):
-    d = _premium_data()
-    d.pop(str(user_id), None)
-    _save_store(PREMIUM_FILE, d)
-
-def _has_stored_premium(user_id) -> bool:
-    d = _premium_data()
-    uid = str(user_id)
-    if uid not in d:
-        return False
-    exp = d[uid]
-    if exp is None or exp > time.time():
-        return True
-    d.pop(uid, None)
-    _save_store(PREMIUM_FILE, d)
-    return False
-
-def _is_premium(member):
-    if member is None:
-        return False
-    if getattr(member, "id", None) in OWNER_IDS:
-        return True
-    return _has_role(member, PREMIUM_ROLE_ID) or _has_stored_premium(member.id)
-
 def _is_booster(member):
     return _has_role(member, BOOSTER_ROLE_ID)
 
 def _tos_gated(member) -> bool:
-    """Premium, boosters and admins bypass the Terms of Service gate."""
-    return not (_is_premium(member) or _is_booster(member) or _is_admin(member))
+    """Boosters and admins bypass the Terms of Service gate."""
+    return not (_is_booster(member) or _is_admin(member))
 
 def _blacklist_expiry(user_id):
     exp = _blacklist_store.get(str(user_id))
@@ -721,15 +652,20 @@ def _blacklist_expiry(user_id):
     return None
 
 def _init_user(e: dict, now: float) -> dict:
-    """Initialize a new user with starting tokens if first-ever access."""
+    """New users get USER_TOKENS; an empty balance refills TOKEN_REFILL_AFTER after it ran out."""
     if "tokens" not in e:
-        e["tokens"] = NEW_USER_TOKENS
-        e["reset_at"] = now
-    elif now - e.get("reset_at", 0) >= TOKEN_RESET_INTERVAL:
-        # refill up to the hourly allowance, but never wipe tokens that were gifted/redeemed
-        e["tokens"] = min(MAX_TOKENS, max(e.get("tokens", 0), TOKENS_PER_RESET))
-        e["reset_at"] = now
+        e["tokens"] = USER_TOKENS
+    elif e["tokens"] <= 0:
+        if now - e.setdefault("empty_at", now) >= TOKEN_REFILL_AFTER:
+            e["tokens"] = USER_TOKENS
+    if e["tokens"] > 0:
+        e.pop("empty_at", None)
     return e
+
+def _refill_wait(user_id) -> int:
+    """Seconds until an empty balance refills."""
+    started = _token_store.get(str(user_id), {}).get("empty_at", time.time())
+    return max(0, int(started + TOKEN_REFILL_AFTER - time.time()))
 
 def _get_tokens(user_id):
     uid = str(user_id); now = time.time()
@@ -745,16 +681,19 @@ def _spend_token(user_id) -> bool:
     if e.get("tokens", 0) <= 0:
         return False
     e["tokens"] -= 1
+    if e["tokens"] <= 0:
+        e["empty_at"] = now
     _token_store[uid] = e
     _save_token_data()
     return True
 
 def _add_tokens(user_id: str, amount: int):
-    """Grant token balance to a user (used by .redeem)."""
+    """Grant token balance to a user (.give / .redeem). Granted tokens never expire."""
     now = time.time()
     e = _token_store.get(user_id, {})
     e = _init_user(e, now)
-    e["tokens"] = min(MAX_TOKENS, e.get("tokens", 0) + amount)
+    e["tokens"] = max(0, e.get("tokens", 0)) + amount
+    e.pop("empty_at", None)
     _token_store[user_id] = e
     _save_token_data()
 
@@ -802,23 +741,10 @@ def _redeem_key(key: str, user_id: str) -> str | None:
     k["redeemed_by"] = user_id
     dur = k["duration_sec"]
     if k.get("type") == "premium":
-        _grant_premium(user_id, dur)
-    else:
-        _add_tokens(user_id, min(MAX_TOKENS, k["tokens"]))
+        return "Premium keys are no longer used — everything is free."
+    _add_tokens(user_id, min(GIVE_MAX, k["tokens"]))
     _save_keys()
     return None
-
-def _maybe_refund_booster(member):
-    if not _is_booster(member):
-        return
-    uid = str(member.id); now = time.time()
-    e = _token_store.get(uid, {})
-    e = _init_user(e, now)
-    if now - e.get("refund_at", 0) >= BOOSTER_REFUND_INTERVAL:
-        e["tokens"] = min(MAX_TOKENS, e.get("tokens", 0) + BOOSTER_REFUND_AMOUNT)
-        e["refund_at"] = now
-        _token_store[uid] = e
-        _save_token_data()
 
 # ── RELUA2 per‑channel config ─────────────────────────────────────────────────
 
@@ -838,7 +764,6 @@ RELUA2_DEFAULT_CFG = {
 _relua2_cfgs: dict[int, dict] = {}
 
 _LPH_COOLDOWNS: dict[int, float] = {}
-_LURAPH_COOLDOWNS: dict[int, float] = {}
 
 def _get_relua2_cfg(channel_id: int) -> dict:
     return _relua2_cfgs.setdefault(channel_id, dict(RELUA2_DEFAULT_CFG))
@@ -3166,7 +3091,7 @@ queue: asyncio.PriorityQueue = asyncio.PriorityQueue(maxsize=QUEUE_CAPACITY)
 
 def _queue_put(job: dict, message) -> int | str:
     """Put a job into the priority queue with capacity protection.
-    Priority: 0=premium/admin, 1=booster, 2=normal.
+    Priority: 0=admin, 1=booster, 2=normal.
     Returns the number of jobs ahead after insertion (0 = processing now).
     Returns error string if queue is full or user pacing limits exceeded."""
     import time as _t
@@ -3187,7 +3112,7 @@ def _queue_put(job: dict, message) -> int | str:
     job["message"] = message
     stamp = _t.time()
     member = message.author
-    if _is_premium(member) or _is_admin(member):
+    if _is_admin(member):
         priority = 0
     elif _is_booster(member):
         priority = 1
@@ -4401,26 +4326,12 @@ async def on_ready():
         http = aiohttp.ClientSession()
     # Load persistent data
     _load_token_data()
-    _premium_data()
     _load_blacklist_data()
     _load_give_cd()
     _load_keys()
     _load_tos()
     # Spawn worker pool (guarded against duplicate spawns on reconnect)
     await _spawn_workers()
-    # Booster refund background task
-    async def _booster_refund_loop():
-        await bot.wait_until_ready()
-        while not bot.is_closed():
-            await asyncio.sleep(60)
-            try:
-                for guild in bot.guilds:
-                    for member in guild.members:
-                        if _has_role(member, BOOSTER_ROLE_ID):
-                            _maybe_refund_booster(member)
-            except: pass
-    t2 = asyncio.create_task(_booster_refund_loop())
-    t2.set_name("booster_refund")
     await bot.change_presence(activity=discord.Activity(
         type=discord.ActivityType.watching, name="real skids love T_W"))
     print(f"[T_W] online as {bot.user} · channels {CHANNEL_IDS}")
@@ -4490,9 +4401,9 @@ class HelpView(View):
                 "` .lph` — AI-powered Luraph devirtualizer (deobfuscator.py)\n"
                 "` .lphv2` — Luraph V2 anti-tamper / VM dumper (main.luau engine)\n"
                 "` .lphv5` — T_W Luraph 14.7/14.8 decryptor (Roblox executor injector)\n"
-                "` .luraphdeobf2` — static Luraph constant dumper (**premium**) — T_W luraph-constants.lua layout, payload never runs\n"
+                "` .luraphdeobf2` — static Luraph constant dumper — T_W luraph-constants.lua layout, payload never runs\n"
                 "` .luarmor` — T_W Luarmor v1/v2/v3 HTTP logger (Roblox executor injector)\n"
-                "` .luarmor2` — T_W Luarmor 2 logger/dumper (**premium**) — hooks loadstring/request/API + tutorial; loadstring via text\n"
+                "` .luarmor2` — T_W Luarmor 2 logger/dumper — hooks loadstring/request/API + tutorial; loadstring via text\n"
                 "` .funcdumper` — T_W Function Dumper (Roblox executor injector, `Funcdump(fn)`)\n"
                 "` .simplespy` — T_W SimpleSpy RemoteSpy + tutorial (inject, logs RemoteEvents/Functions)\n"
                 "` .status` — Queue & worker health dashboard\n"
@@ -4595,14 +4506,6 @@ async def on_message(message: discord.Message):
         await message.reply(embed=e, mention_author=False, delete_after=10)
         return
 
-    # ── bot access gate: only admins and users added with .botallow ──────────
-    if content.startswith(".") and not _can_use_bot(message.author):
-        await message.reply(
-            "🔒 ما عندك صلاحية لاستخدام البوت — تواصل مع الإدارة.",
-            mention_author=False, delete_after=10,
-        )
-        return
-
     # ── Terms of Service gate: first-time free users must accept ───────────────
     if _tos_gated(message.author) and content.startswith(".") and not _has_accepted_tos(message.author.id):
         e = discord.Embed(color=ACCENT, timestamp=datetime.now())
@@ -4616,7 +4519,7 @@ async def on_message(message: discord.Message):
             "  (لا إجبار على وضع دعوات في ملفك بعد الآن)\n"
             "\n"
             "+ نفس الأوامر ونفس الحدود كما هي.\n"
-            "+ البريميوم والبوستر والإدارة غير متأثرين.\n"
+            "+ البوستر والإدارة غير متأثرين.\n"
             "```\n"
             "**ما الذي توافق عليه:**\n"
             "```diff\n"
@@ -4628,21 +4531,25 @@ async def on_message(message: discord.Message):
             "```\n"
             "اضغط **قبول** بالأسفل للمتابعة — مطلوب **مرة واحدة** فقط."
         )
-        e.set_footer(text="T_W · البريميوم والبوستر والإدارة مستثنون")
+        e.set_footer(text="T_W · البوستر والإدارة مستثنون")
         await message.reply(
             embed=e, view=TosView(message.author.id),
             mention_author=False, delete_after=180,
         )
         return
 
-    # ── token check for paid commands ────────────────────────────────────────
-    if first_word in TOKEN_COMMANDS and not _is_premium(message.author):
-        if not _spend_token(message.author.id):
-            e = discord.Embed(color=WARN, timestamp=datetime.now())
-            e.description = "⏳ انتهت توكناتك — انتظر حتى 60 دقيقة ليتجدد الرصيد"
-            e.set_footer(text="T_W")
-            await message.reply(embed=e, mention_author=False, delete_after=15)
-            return
+    # ── token check ──────────────────────────────────────────────────────────
+    # Admins are unlimited. A user without .allenv permission is refused below, so isn't charged.
+    charged = first_word in TOKEN_COMMANDS and not _is_admin(message.author)
+    if first_word == ".allenv" and message.author.id not in ALLENV_STATE["allowed_users"]:
+        charged = False
+    if charged and not _spend_token(message.author.id):
+        mins = _refill_wait(message.author.id) // 60 + 1
+        e = discord.Embed(color=WARN, timestamp=datetime.now())
+        e.description = f"⏳ انتهت توكناتك — تتجدد إلى `{USER_TOKENS}` بعد `{mins}` دقيقة"
+        e.set_footer(text="T_W")
+        await message.reply(embed=e, mention_author=False, delete_after=15)
+        return
 
     # ── all-environment logger controls ─────────────────────────────────────
     if starts(".allenvcfg"):
@@ -4691,43 +4598,6 @@ async def on_message(message: discord.Message):
         )
         return
 
-    if starts(".botallow"):
-        if not _is_admin(message.author):
-            await message.reply("❌ للإدارة فقط.", mention_author=False)
-            return
-        targets = [m for m in message.mentions if not m.bot]
-        if not targets:
-            await message.reply("الاستخدام: `.botallow @user [@user ...]`", mention_author=False)
-            return
-        added = []
-        for target in targets:
-            if target.id not in BOT_ACCESS_USERS:
-                BOT_ACCESS_USERS.append(target.id)
-                added.append(target.mention)
-        _save_bot_access()
-        await message.reply(
-            "✅ تمت إضافتهم لاستخدام البوت: " + (", ".join(added) if added else "لا أحد جديد"),
-            mention_author=False,
-        )
-        return
-
-    if starts(".botdeny"):
-        if not _is_admin(message.author):
-            await message.reply("❌ للإدارة فقط.", mention_author=False)
-            return
-        targets = [m for m in message.mentions if not m.bot]
-        if not targets:
-            await message.reply("الاستخدام: `.botdeny @user [@user ...]`", mention_author=False)
-            return
-        target_ids = {m.id for m in targets}
-        BOT_ACCESS_USERS[:] = [uid for uid in BOT_ACCESS_USERS if uid not in target_ids]
-        _save_bot_access()
-        await message.reply(
-            "✅ تم حذفهم من استخدام البوت: " + ", ".join(m.mention for m in targets),
-            mention_author=False,
-        )
-        return
-
     if starts(".accesslist"):
         if not _is_admin(message.author):
             await message.reply("❌ للإدارة فقط.", mention_author=False)
@@ -4736,8 +4606,6 @@ async def on_message(message: discord.Message):
             return "\n".join(f"<@{uid}>" for uid in ids) if ids else "لا أحد"
         e = discord.Embed(color=ACCENT, timestamp=datetime.now())
         e.title = "T_W — قوائم الصلاحيات"
-        e.add_field(name=f"المسموح لهم باستخدام البوت ({len(BOT_ACCESS_USERS)})",
-                    value=_fmt(BOT_ACCESS_USERS)[:1000], inline=False)
         e.add_field(name=f"المسموح لهم باستخدام allenv ({len(ALLENV_STATE['allowed_users'])})",
                     value=_fmt(ALLENV_STATE["allowed_users"])[:1000], inline=False)
         e.set_footer(text="T_W · الإدارة تستخدم كل شي دائماً")
@@ -4984,121 +4852,27 @@ async def on_message(message: discord.Message):
         finally:
             ALLENV_RUNTIME["busy"] = False
 
-    # ── .give  — premium token gifting ──────────────────────────────────────
+    # ── .give  — admins hand out tokens ─────────────────────────────────
     if starts(".give"):
-        if not _is_premium(message.author):
-            e = discord.Embed(color=BAD, timestamp=datetime.now())
-            e.description = "أمر `.give` للمستخدمين البريميوم فقط"
-            await message.reply(embed=e, mention_author=False)
-            return
-        uid = str(message.author.id)
-        now = time.time()
-        cd = _give_cd_store.get(uid, 0)
-        if now < cd:
-            rem = int(cd - now)
-            e = discord.Embed(color=WARN, timestamp=datetime.now())
-            e.description = f"⏳ تبريد `.give` — انتظر `{rem}s`"
-            await message.reply(embed=e, mention_author=False, delete_after=10)
-            return
+        if not _is_admin(message.author):
+            e = discord.Embed(color=BAD); e.description = "للإدارة فقط"
+            await message.reply(embed=e, mention_author=False); return
         parts = content.split()
-        if len(parts) < 3 or not message.mentions:
-            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
-            e.description = f"الاستخدام: `.give @user <العدد>` (الحد الأقصى {GIVE_MAX})"
-            await message.reply(embed=e, mention_author=False)
-            return
         try:
             amount = int(parts[-1])
         except ValueError:
-            amount = 1
-        amount = max(1, min(amount, GIVE_MAX))
+            amount = 0
+        if len(parts) < 3 or not message.mentions or not 0 < amount <= GIVE_MAX:
+            e = discord.Embed(color=ACCENT)
+            e.description = f"الاستخدام: `.give @user <العدد>` (من 1 إلى {GIVE_MAX})"
+            await message.reply(embed=e, mention_author=False); return
         target = message.mentions[0]
         if target.bot:
-            e = discord.Embed(color=BAD, timestamp=datetime.now())
-            e.description = "لا يمكن إهداء توكنات للبوتات"
-            await message.reply(embed=e, mention_author=False)
-            return
-        # Check target won't exceed max
-        t_uid = str(target.id)
-        t_e = _token_store.get(t_uid, {})
-        t_now = time.time()
-        if t_now - t_e.get("reset_at", 0) >= TOKEN_RESET_INTERVAL:
-            t_e["tokens"] = max(t_e.get("tokens", 0), TOKENS_PER_RESET); t_e["reset_at"] = t_now
-        current = t_e.get("tokens", NEW_USER_TOKENS if "tokens" not in t_e else 0)
-        t_e.setdefault("reset_at", t_now)
-        if current + amount > MAX_TOKENS:
-            e = discord.Embed(color=WARN, timestamp=datetime.now())
-            e.description = f"سيتجاوز المستلم `{MAX_TOKENS}` توكن — أُلغي الإهداء (تم إرجاع توكناتك)"
-            await message.reply(embed=e, mention_author=False)
-            return
-        # Apply
-        t_e["tokens"] = current + amount
-        _token_store[t_uid] = t_e
-        _save_token_data()
-        _give_cd_store[uid] = now + GIVE_COOLDOWN
-        _save_give_cd()
+            e = discord.Embed(color=BAD); e.description = "لا يمكن إهداء توكنات للبوتات"
+            await message.reply(embed=e, mention_author=False); return
+        _add_tokens(str(target.id), amount)
         e = discord.Embed(color=GOOD, timestamp=datetime.now())
-        e.description = f"✅ تم إهداء `{amount}` توكن إلى {target.mention}"
-        await message.reply(embed=e, mention_author=False)
-        return
-
-    # ── .whitelist — grant premium (multi-user, with optional duration) ────
-    if starts(".whitelist"):
-        if not _is_admin(message.author):
-            e = discord.Embed(color=BAD); e.description = "للإدارة فقط"
-            await message.reply(embed=e, mention_author=False); return
-        parts = content.split()
-        mentions = message.mentions
-        if not mentions:
-            e = discord.Embed(color=ACCENT); e.description = "الاستخدام: `.whitelist @user1 @user2 ... [المدة]`\nمثال: `.whitelist @user 7d` أو `perm`"
-            await message.reply(embed=e, mention_author=False); return
-
-        dur = None
-        dur_str = parts[-1]
-        if not dur_str.startswith("<@") and not dur_str.startswith("<!"):
-            dur_sec = _parse_duration(dur_str)
-            if dur_sec is not None or dur_str.lower() in ("perm", "permanent", "inf", "infinity", "forever", "0"):
-                dur = dur_sec
-                mentions = [m for m in mentions if str(m.id) != dur_str]
-        if not mentions:
-            e = discord.Embed(color=ACCENT); e.description = "لم تتم الإشارة إلى مستخدمين صالحين."
-            await message.reply(embed=e, mention_author=False); return
-
-        results = []
-        for target in mentions:
-            uid = str(target.id)
-            dur_label = "permanent" if dur is None else f"{dur}s"
-            _grant_premium(uid, dur)
-            try:
-                role = message.guild.get_role(PREMIUM_ROLE_ID) if message.guild else None
-                if role and isinstance(target, discord.Member):
-                    await target.add_roles(role, reason="Whitelisted")
-            except Exception:
-                pass
-            results.append(f"✅ {target.mention} — premium ({dur_label})")
-        e = discord.Embed(color=GOOD); e.description = "\n".join(results)
-        await message.reply(embed=e, mention_author=False)
-        return
-
-    # ── .revoke — remove premium ────────────────────────────────────────────
-    if starts(".revoke"):
-        if not _is_admin(message.author):
-            e = discord.Embed(color=BAD); e.description = "للإدارة فقط"
-            await message.reply(embed=e, mention_author=False); return
-        if not message.mentions:
-            e = discord.Embed(color=ACCENT); e.description = "الاستخدام: `.revoke @user`"
-            await message.reply(embed=e, mention_author=False); return
-        results = []
-        for target in message.mentions:
-            uid = str(target.id)
-            _revoke_premium(uid)
-            try:
-                role = message.guild.get_role(PREMIUM_ROLE_ID) if message.guild else None
-                if role and isinstance(target, discord.Member):
-                    await target.remove_roles(role, reason="Revoked")
-            except Exception:
-                pass
-            results.append(f"✅ Premium revoked for {target.mention}")
-        e = discord.Embed(color=GOOD); e.description = "\n".join(results)
+        e.description = f"✅ تم إعطاء `{amount}` توكن إلى {target.mention}"
         await message.reply(embed=e, mention_author=False)
         return
 
@@ -5109,47 +4883,27 @@ async def on_message(message: discord.Message):
             await message.reply(embed=e, mention_author=False); return
         parts = content.split()
         if len(parts) < 2:
-            e = discord.Embed(color=ACCENT); e.description = "Usage:\n`.genkey token <keys_amount> <token_amount>` — e.g. `.genkey token 5 50`\n`.genkey premium <dur> [count]` — e.g. `.genkey premium 7d 10`"
+            e = discord.Embed(color=ACCENT); e.description = "Usage:\n`.genkey token <keys_amount> <token_amount>` — e.g. `.genkey token 5 10`"
             await message.reply(embed=e, mention_author=False); return
         kind = parts[1].lower()
         count = 1
         if kind == "token":
             if len(parts) < 4:
-                e = discord.Embed(color=ACCENT); e.description = "Usage: `.genkey token <keys_amount> <token_amount>`\nMax 100 tokens per key.\nExample: `.genkey token 5 50` (5 keys, 50 tokens each)"
+                e = discord.Embed(color=ACCENT); e.description = "Usage: `.genkey token <keys_amount> <token_amount>`\nMax 10 tokens per key.\nExample: `.genkey token 5 10` (5 keys, 10 tokens each)"
                 await message.reply(embed=e, mention_author=False); return
             try:
                 count = max(1, int(parts[2]))
-                token_amt = max(1, min(100, int(parts[3])))
+                token_amt = max(1, min(GIVE_MAX, int(parts[3])))
             except ValueError:
                 e = discord.Embed(color=BAD); e.description = "كمية غير صالحة. الاستخدام: `.genkey token <عدد_المفاتيح> <عدد_التوكنات>`"
                 await message.reply(embed=e, mention_author=False); return
             keys = [_gen_key(token_amt, None, "token") for _ in range(count)]
-            lines = [f"🔑 **Token Keys ({count})**\nTokens per key: `{token_amt}` (max 100)"]
+            lines = [f"🔑 **Token Keys ({count})**\nTokens per key: `{token_amt}` (max {GIVE_MAX})"]
             for i, k in enumerate(keys, 1):
                 lines.append(f"`{i:>3}.` `{k}`")
             msg = "\n".join(lines)
-        elif kind == "premium":
-            if len(parts) < 3:
-                e = discord.Embed(color=ACCENT); e.description = "الاستخدام: `.genkey premium <المدة> [العدد]`"
-                await message.reply(embed=e, mention_author=False); return
-            dur = _parse_duration(parts[2])
-            if len(parts) > 3:
-                try: count = max(1, int(parts[3]))
-                except: pass
-            dur_label = "permanent" if dur is None else f"{dur}s"
-            keys = [_gen_key(0, dur, "premium") for _ in range(count)]
-            lines = [f"🔑 **Premium Keys ({count})**\nDuration: `{dur_label}`"]
-            for i, k in enumerate(keys, 1):
-                lines.append(f"`{i:>3}.` `{k}`")
-            msg = "\n".join(lines)
-            if count >= 5:
-                key_list = "\n".join(keys)
-                try:
-                    (DATA_DIR / "premium_keys.txt").write_text(key_list)
-                except Exception:
-                    pass
         else:
-            e = discord.Embed(color=BAD); e.description = "استخدم `token` أو `premium`."
+            e = discord.Embed(color=BAD); e.description = "استخدم `token`."
             await message.reply(embed=e, mention_author=False); return
         try:
             if len(msg) > 1900:
@@ -5183,21 +4937,9 @@ async def on_message(message: discord.Message):
             await message.reply(embed=e, mention_author=False)
         else:
             k = _key_store.get(key, {})
-            dur_label = "permanent" if k.get("duration_sec") is None else f"{k['duration_sec']}s"
-            is_premium = k.get("type") == "premium"
-            tokens_line = "" if is_premium else f"Tokens: `{k.get('tokens', 0)}`\n"
-            e = discord.Embed(color=GOOD); e.description = (
-                f"✅ **Key redeemed!**\n"
-                f"{tokens_line}"
-                + (f"Premium duration: `{dur_label}`" if is_premium else "")
-            )
+            e = discord.Embed(color=GOOD)
+            e.description = f"✅ **Key redeemed!**\nTokens: `{min(GIVE_MAX, k.get('tokens', 0))}`"
             await message.reply(embed=e, mention_author=False)
-            try:
-                role = message.guild.get_role(PREMIUM_ROLE_ID) if message.guild else None
-                if is_premium and role and isinstance(message.author, discord.Member):
-                    await message.author.add_roles(role, reason="Key redeemed")
-            except Exception:
-                pass
         return
 
     # ── .blacklist — ban user from bot ──────────────────────────────────────
@@ -8144,13 +7886,6 @@ async def on_message(message: discord.Message):
 
     # ── .luarmor2  — T_W Luarmor 2 logger/dumper (loadstring via text, not file) ──
     if starts(".luarmor2"):
-        if not _is_premium(message.author):
-            e = discord.Embed(color=BAD, timestamp=datetime.now())
-            e.title = "📡 T_W Luarmor 2"
-            e.description = "`.luarmor2` is **premium only** — the Luarmor 2 logger + source-rebuild path is gated. Upgrade to use it."
-            e.set_footer(text="T_W · premium only")
-            await message.reply(embed=e, mention_author=False)
-            return
         # return path: user attaches logged.txt (or any .txt) → rebuild source
         jobs = await gather_jobs(message)
         txt_jobs = [j for j in jobs if j["name"].lower().endswith(".txt")]
@@ -8474,25 +8209,6 @@ async def on_message(message: discord.Message):
     # ── .luraphdeobf  — Luau VMP / Luraph v14.x devirtualizer (BETA) ──────────
     if starts(".luraphdeobf"):
         uid = message.author.id
-        if not _is_premium(message.author):
-            e = discord.Embed(color=BAD, timestamp=datetime.now())
-            e.title = "🔐 LuraphDeobf — BETA"
-            e.description = "`.luraphdeobf` is **premium only** — upgrade to use it."
-            e.set_footer(text="T_W · premium only")
-            await message.reply(embed=e, mention_author=False)
-            return
-        now_lv = time.time()
-        last_lv = _LURAPH_COOLDOWNS.get(uid, 0)
-        cooldown = 300
-        if now_lv - last_lv < cooldown:
-            rem = int(cooldown - (now_lv - last_lv))
-            e = discord.Embed(color=WARN, timestamp=datetime.now())
-            e.title = "🧬 LuraphDeobf — BETA"
-            e.description = f"⏳ `.luraphdeobf` on cooldown — wait `{rem}s`"
-            e.set_footer(text="T_W · premium 5 min")
-            await message.reply(embed=e, mention_author=False, delete_after=10)
-            return
-        _LURAPH_COOLDOWNS[uid] = now_lv
         jobs = await gather_jobs(message)
         if not jobs:
             e = discord.Embed(color=ACCENT, timestamp=datetime.now())
@@ -8501,7 +8217,7 @@ async def on_message(message: discord.Message):
                 "أرفق ملف `.lua`/`.txt` أو الصق رابطاً مباشراً بعد `.luraphdeobf`.\n"
                 "🧪 **Beta** — Luraph v14.x VM devirtualization via luau-vmp-deobf."
             )
-            e.set_footer(text="T_W · premium only")
+            e.set_footer(text="T_W")
             await message.reply(embed=e, mention_author=False)
             return
         job = jobs[0]
@@ -8514,7 +8230,7 @@ async def on_message(message: discord.Message):
                 e = discord.Embed(color=BAD, timestamp=datetime.now())
                 e.title = "🔓 LuraphDeobf — BETA"
                 e.description = f"❌ couldn't fetch `{j['name']}` — `{_redact(str(ex))}`"
-                e.set_footer(text="T_W · premium only")
+                e.set_footer(text="T_W")
                 await message.reply(embed=e, mention_author=False)
                 await unreact(message, "🕓")
                 return
@@ -8543,7 +8259,7 @@ async def on_message(message: discord.Message):
                     f"```\n{result.decode() if isinstance(result, bytes) else result}\n```\n"
                     "-# Dumps parsed, but no VM instructions were recovered from them."
                 )
-                e.set_footer(text="T_W · premium only")
+                e.set_footer(text="T_W")
                 await message.reply(embed=e, mention_author=False)
                 await unreact(message, "⏳"); await react(message, "❌")
                 return
@@ -8560,7 +8276,7 @@ async def on_message(message: discord.Message):
                 "-# Extracted from live VM memory — works on **any** Luraph version/build."
             )
             if raw_url: e.description += f"\n{raw_url}"
-            e.set_footer(text="T_W · premium only")
+            e.set_footer(text="T_W")
             tmp_files = []
             for i, f in enumerate(files):
                 if len(f["bytes"]) > 25 * 1024 * 1024:
@@ -8612,7 +8328,7 @@ async def on_message(message: discord.Message):
                 "6️⃣ Reply here with **both** `luraph_protos_dump.tsv` + `luraph_strings_dump.txt`\n"
                 "    and run `.luraphdeobf` again — we devirtualize them into pseudo-source + flow."
             )
-            e.set_footer(text="T_W · premium only · runtime logger v9")
+            e.set_footer(text="T_W · runtime logger v9")
             try:
                 await message.reply(
                     content=message.author.mention, embed=e,
@@ -8664,7 +8380,7 @@ async def on_message(message: discord.Message):
             if failed_note:
                 e.description += "**engine note:**\n```md\n" + failed_note[:2000] + "\n```\n"
             e.description += "Also attached: beautified copy of your input."
-            e.set_footer(text="T_W · premium only · runtime logger v9")
+            e.set_footer(text="T_W · runtime logger v9")
             try:
                 await message.reply(
                     content=message.author.mention, embed=e,
@@ -8698,7 +8414,7 @@ async def on_message(message: discord.Message):
             e.description += "-# ⚠️ Partial run — engine hit errors but logged everything it captured\n"
         e.description += "-# Beta — Luraph v14.x VM devirtualizer (luau-vmp-deobf)"
         if raw_url: e.description += f"\n{raw_url}"
-        e.set_footer(text="T_W · premium only")
+        e.set_footer(text="T_W")
 
         # full engine log, attached so nothing is lost
         log_txt = "".join(log_line + "\n" for log_line in engine_log.splitlines())
@@ -8744,25 +8460,6 @@ async def on_message(message: discord.Message):
     # ── .luraphdeobf2  — static Luraph constants dump (T_W layout) ──────────
     if starts(".luraphdeobf2"):
         uid = message.author.id
-        if not _is_premium(message.author):
-            e = discord.Embed(color=BAD, timestamp=datetime.now())
-            e.title = "🔩 Luraph Consts"
-            e.description = "`.luraphdeobf2` is **premium only** — the static Luraph constant extractor is gated. Upgrade to use it."
-            e.set_footer(text="T_W · premium only")
-            await message.reply(embed=e, mention_author=False)
-            return
-        now_lc = time.time()
-        last_lc = _LURAPH_COOLDOWNS.get(uid, 0)
-        cooldown = 60
-        if now_lc - last_lc < cooldown:
-            rem = int(cooldown - (now_lc - last_lc))
-            e = discord.Embed(color=WARN, timestamp=datetime.now())
-            e.title = "🔩 Luraph Consts"
-            e.description = f"⏳ `.luraphdeobf2` on cooldown — wait `{rem}s`"
-            e.set_footer(text="T_W · premium 1 min")
-            await message.reply(embed=e, mention_author=False, delete_after=10)
-            return
-        _LURAPH_COOLDOWNS[uid] = now_lc
         jobs = await gather_jobs(message)
         if not jobs:
             e = discord.Embed(color=ACCENT, timestamp=datetime.now())
@@ -8772,7 +8469,7 @@ async def on_message(message: discord.Message):
                 "🔩 Extracts per-prototype constants (strings / numbers / booleans / imports / closures) "
                 "in the T_W `luraph-constants.lua` layout — fully static, payload never runs."
             )
-            e.set_footer(text="T_W · premium only")
+            e.set_footer(text="T_W")
             await message.reply(embed=e, mention_author=False)
             return
         await react(message, "🕓")
@@ -8789,7 +8486,7 @@ async def on_message(message: discord.Message):
             e.description = "❌ couldn't fetch any attached file" + (
                 ":\n" + "\n".join(fetch_failed[:5]) if fetch_failed else "."
             )
-            e.set_footer(text="T_W · premium only")
+            e.set_footer(text="T_W")
             await message.reply(embed=e, mention_author=False)
             await unreact(message, "🕓")
             return
@@ -8849,7 +8546,7 @@ async def on_message(message: discord.Message):
                         if fetch_failed:
                             e.description += "\n-# ⚠️ unreadable attachments: " + "; ".join(fetch_failed[:3])
                         if raw_url: e.description += f"\n{raw_url}"
-                        e.set_footer(text="T_W · premium only")
+                        e.set_footer(text="T_W")
                         tmp = TMP / f"__luraphconsts_{_stamp()}.lua"
                         tmp.write_text(stamped, encoding="utf-8")
                         try:
@@ -8863,7 +8560,7 @@ async def on_message(message: discord.Message):
                 e = discord.Embed(color=BAD, timestamp=datetime.now())
                 e.title = "🔩 Luraph Consts — runtime"
                 e.description = f"```\n{(log or 'dump pair parsed but render failed')[:800]}\n```"
-                e.set_footer(text="T_W · premium only")
+                e.set_footer(text="T_W")
                 await message.reply(embed=e, mention_author=False)
                 await unreact(message, "⏳"); await react(message, "❌")
                 return
@@ -8886,7 +8583,7 @@ async def on_message(message: discord.Message):
             e = discord.Embed(color=WARN, timestamp=datetime.now())
             e.title = "🔩 Luraph Consts"
             e.description = "Local regex `.detect` found **no Luraph markers** in this file — refusing to run the static extractor."
-            e.set_footer(text="T_W · premium only · detect gate")
+            e.set_footer(text="T_W · detect gate")
             await message.reply(embed=e, mention_author=False)
             await unreact(message, "⏳"); await react(message, "⛔")
             return
@@ -8914,7 +8611,7 @@ async def on_message(message: discord.Message):
                 "    `luraph_constants_dump.tsv` · `luraph_strings_dump.txt`\n"
                 "    and run `.luraphdeobf2` again — we render the constants dump from them."
             )
-            e.set_footer(text="T_W · premium only · runtime logger v9")
+            e.set_footer(text="T_W · runtime logger v9")
             try:
                 await message.reply(
                     content=message.author.mention, embed=e,
@@ -8939,7 +8636,7 @@ async def on_message(message: discord.Message):
             "-# Static extraction (payload never executed) — T_W Luraph Consts format."
         )
         if raw_url: e.description += f"\n{raw_url}"
-        e.set_footer(text="T_W · premium only")
+        e.set_footer(text="T_W")
         tmp = TMP / f"__luraphconsts_{_stamp()}.lua"
         tmp.write_text(stamped, encoding="utf-8")
         try:
@@ -9147,13 +8844,6 @@ async def on_message(message: discord.Message):
 
     # ── .moonveildeobf  — MoonVeil full deobf (ALL artifacts, premium) ───────
     if starts(".moonveildeobf"):
-        if not _is_premium(message.author):
-            e = discord.Embed(color=BAD, timestamp=datetime.now())
-            e.title = "🌙 MoonVeil deobf — premium"
-            e.description = "`.moonveildeobf` is **premium only** — it runs the whole MoonVeil recovery pipeline (strings · opcodes · disasm · decompiled · devirtualized) in one shot. Upgrade to use it."
-            e.set_footer(text="T_W · premium only")
-            await message.reply(embed=e, mention_author=False)
-            return
         parts = content.split(None, 1)
         arg = parts[1].strip() if len(parts) > 1 else None
         try:
@@ -9329,7 +9019,7 @@ async def on_message(message: discord.Message):
         e = discord.Embed(color=ACCENT, timestamp=datetime.now())
         e.title = "T_W — المساعدة 3 · جامعات إضافية / MoonVeil / الإدارة"
         e.description = (
-            "`.mv_moonveil` — MoonVeil: بناء أداة التتبع\n\n`.mv_trace` — MoonVeil: إعادة بناء المصدر من التتبع\n\n`.mv_decompile` — MoonVeil: فك ثابت أو جزئي\n\n`.moonveildeobf` — MoonVeil: فك كامل (بريميوم)\n\n`.mv_cfg` — لوحة إعدادات MoonVeil\n\n`.mv_status` — حالة جلسة MoonVeil\n\n`.mv_abort` — إلغاء جلسة MoonVeil\n\n`.mv_help` — شرح MoonVeil\n\n`.obf` — تشفير عبر واجهة Goofyscator\n\n`.obf2` — لوحة تشفير بأسلوب Prometheus\n\n`.obf_cfg` — لوحة إعدادات التشفير\n\n`.antienv` — مشاركة سكربت بيئة مضاد للتلاعب والتصحيح\n\n`.luaprot` — جلب حمولة LuaProt V2 المحمية\n\n`.kolenv` — مسجل بيئة Luraph / جامع Kolenv\n\n`.mimic` — مسجل بيئة Mimic\n\n`.mimic2` — مسجل بيئة Mimic v2\n\n`.old45ms` — جامع 45ms الأصلي\n\n`.flamecoder` — جامع FlameCoder v3\n\n`.pengue` — مسجل بيئة Pengue\n\n`.polyester` — جامع Polyester ومستخرج البيئة\n\n`.promdeobf` — فك تشفير Prometheus\n\n`.promdeobf2` — فك تشفير Prometheus v2\n\n`.zala` — جامع Zala عبر الخادم\n\n`.oldlarry` — جامع Larry الأصلي\n\n`.larryv2` — جامع Larry v2\n\n`.moondeobf` — فك تشفير MoonSec\n\n`.aspect` — جامع بيئة Aspect (أصلي)\n\n`.unveilkitty` — جامع UnveilKitty\n\n`.decompiler` — فك بايت كود Luau إلى كود\n\n`.disassembler` — تفكيك بايت كود Luau إلى تعليمات\n\n`.devirtualize` — فك VM بشكل ثابت\n\n`.unluac` — فك بايت كود Lua 5.1\n\n`.give` — إهداء توكنات (بريميوم)\n\n`.whitelist` — منح بريميوم (للإدارة)\n\n`.revoke` — سحب بريميوم (للإدارة)\n\n`.genkey` — توليد مفاتيح استبدال (للمالك)\n\n`.redeem` — استبدال مفتاح بتوكنات أو بريميوم\n\n`.blacklist` — حظر مستخدم (للإدارة)\n\n`.restart` — إعادة تشغيل البوت (للمالك)"
+            "`.mv_moonveil` — MoonVeil: بناء أداة التتبع\n\n`.mv_trace` — MoonVeil: إعادة بناء المصدر من التتبع\n\n`.mv_decompile` — MoonVeil: فك ثابت أو جزئي\n\n`.moonveildeobf` — MoonVeil: فك كامل\n\n`.mv_cfg` — لوحة إعدادات MoonVeil\n\n`.mv_status` — حالة جلسة MoonVeil\n\n`.mv_abort` — إلغاء جلسة MoonVeil\n\n`.mv_help` — شرح MoonVeil\n\n`.obf` — تشفير عبر واجهة Goofyscator\n\n`.obf2` — لوحة تشفير بأسلوب Prometheus\n\n`.obf_cfg` — لوحة إعدادات التشفير\n\n`.antienv` — مشاركة سكربت بيئة مضاد للتلاعب والتصحيح\n\n`.luaprot` — جلب حمولة LuaProt V2 المحمية\n\n`.kolenv` — مسجل بيئة Luraph / جامع Kolenv\n\n`.mimic` — مسجل بيئة Mimic\n\n`.mimic2` — مسجل بيئة Mimic v2\n\n`.old45ms` — جامع 45ms الأصلي\n\n`.flamecoder` — جامع FlameCoder v3\n\n`.pengue` — مسجل بيئة Pengue\n\n`.polyester` — جامع Polyester ومستخرج البيئة\n\n`.promdeobf` — فك تشفير Prometheus\n\n`.promdeobf2` — فك تشفير Prometheus v2\n\n`.zala` — جامع Zala عبر الخادم\n\n`.oldlarry` — جامع Larry الأصلي\n\n`.larryv2` — جامع Larry v2\n\n`.moondeobf` — فك تشفير MoonSec\n\n`.aspect` — جامع بيئة Aspect (أصلي)\n\n`.unveilkitty` — جامع UnveilKitty\n\n`.decompiler` — فك بايت كود Luau إلى كود\n\n`.disassembler` — تفكيك بايت كود Luau إلى تعليمات\n\n`.devirtualize` — فك VM بشكل ثابت\n\n`.unluac` — فك بايت كود Lua 5.1\n\n`.give` — إعطاء توكنات، حتى 10 (للإدارة)\n\n`.genkey` — توليد مفاتيح استبدال (للمالك)\n\n`.redeem` — استبدال مفتاح بتوكنات\n\n`.blacklist` — حظر مستخدم (للإدارة)\n\n`.restart` — إعادة تشغيل البوت (للمالك)"
         )
         e.set_footer(text="T_W · .help / .help2 لعرض المزيد")
         await message.reply(embed=e, mention_author=False)
@@ -9401,7 +9091,7 @@ async def on_message(message: discord.Message):
         e = discord.Embed(color=ACCENT, timestamp=datetime.now())
         e.title = "T_W — المساعدة"
         e.description = (
-            "`.allenv` — تشغيل سكربت واحد على كل البيئات المختارة\n\n`.allenvcfg` — اختيار البيئات (للإدارة): `.allenvcfg all` أو أسماء محددة\n\n`.allenvgrant` — السماح لمستخدمين باستخدام `.allenv` (للإدارة)\n\n`.allenvrevoke` — إلغاء سماح مستخدمين بـ `.allenv` (للإدارة)\n\n`.botallow` — السماح لمستخدمين باستخدام البوت (للإدارة)\n\n`.botdeny` — منع مستخدمين من استخدام البوت (للإدارة)\n\n`.accesslist` — عرض المسموح لهم بالبوت وبـ `.allenv` (للإدارة)\n\n`.d` — اختيار لوحة فك التشفير المناسبة\n\n`.6vms` — جامع بيئة T_W V2 (يدخل الطابور)\n\n`.lua` — استخراج النصوص + تتبع Lua\n\n`.l` — فك تشفير بثلاث طرق (main.luau + aspect)\n\n`.r` — جامع بيئة Revea\n\n`.r2` — جامع بيئة Aspect (نسخة أفضل من Revea)\n\n`.l2` — جامع بيئة 6VDumper\n\n`.25ms` — جامع بيئة 25ms\n\n`.45ms` — جامع بيئة 45ms\n\n`.deobf` — جامع Aspect مع تحليل بالذكاء الاصطناعي\n\n`.ultra` — جامع Aspect مع تحسين مضاعف بالذكاء الاصطناعي\n\n`.ultra2` — Aspect + استخراج النصوص + فحص VM + ذكاء اصطناعي\n\n`.vm` — تقرير فك تشفير VM والبايت كود\n\n`.chain` — تشغيل عدة جامعات والذكاء الاصطناعي يختار الأفضل\n\n`.bulk` — فك تشفير دفعة حتى 5 سكربتات\n\n`.mega` — فك تشفير دفعات تجريبي (بدون حد)\n\n`.megalune` — تفريغ Lune مع تعليقات توضح المنطق\n\n`.decode` — فك ترميز شامل لكل الطبقات\n\n`.xor` — فك XOR بالتجربة المتكررة\n\n`.b64` — البحث عن base64 وفكه\n\n`.hex` — فك رموز hex بصيغة \\xNN\n\n`.anti` — إزالة أنماط الحماية من التلاعب والتعطيل\n\n`.loadstring` — استخراج حمولات loadstring\n\n`.diff` — عرض الفرق بين سكربتين\n\n`.convert` — تحويل بين Lua 5.1 و Luau\n\n`.analyze` — تحليل معمق من 6 نقاط مع توصية\n\n`.explain` — الذكاء الاصطناعي يشرح الكود\n\n`.fix` — الذكاء الاصطناعي يصلح الكود المكسور أو المفكوك\n\n`.rewrite` — الذكاء الاصطناعي يعيد كتابة الكود المشفر بشكل نظيف\n\n`.wat` — ملخص سطر واحد بالذكاء الاصطناعي\n\n`.dump` — تفريغ تحليلي كامل مع ذكاء اصطناعي\n\n`.scan` — فحص أمني وكشف البرمجيات الخبيثة\n\n`.patch` — الذكاء الاصطناعي يزيل الحمايات والعلامات المائية\n\n`.deep` — فك متعدد المراحل ثم تنظيف وإعادة تسمية\n\n`.ai2` — محادثة ذكاء اصطناعي عامة (Ollama)\n\n`.ai` — محادثة ذكاء اصطناعي NVIDIA\n\n`.aicfg` — لوحة إعدادات نموذج الذكاء الاصطناعي\n\n`.detect` — كشف نوع أداة التشفير\n\n`.get` — جلب رابط كملف\n\n`.upload` — رفع إلى pastefy والحصول على رابط خام\n\n`.minify` — ضغط الكود عبر DarkLua\n\n`.beautify` — تنسيق الكود عبر DarkLua\n\n`.rename` — إعادة تسمية المتغيرات\n\n`.byp` — تخطي روابط Linkvertise و Lootlink\n\n`.delta` — تخطي روابط loot.link و Delta\n\n`.tokens` — معرفة رصيد التوكنات\n\n`.status` — حالة الطابور والعمال"
+            "`.allenv` — تشغيل سكربت واحد على كل البيئات المختارة\n\n`.allenvcfg` — اختيار البيئات (للإدارة): `.allenvcfg all` أو أسماء محددة\n\n`.allenvgrant` — السماح لمستخدمين باستخدام `.allenv` (للإدارة)\n\n`.allenvrevoke` — إلغاء سماح مستخدمين بـ `.allenv` (للإدارة)\n\n`.accesslist` — عرض المسموح لهم بالبوت وبـ `.allenv` (للإدارة)\n\n`.d` — اختيار لوحة فك التشفير المناسبة\n\n`.6vms` — جامع بيئة T_W V2 (يدخل الطابور)\n\n`.lua` — استخراج النصوص + تتبع Lua\n\n`.l` — فك تشفير بثلاث طرق (main.luau + aspect)\n\n`.r` — جامع بيئة Revea\n\n`.r2` — جامع بيئة Aspect (نسخة أفضل من Revea)\n\n`.l2` — جامع بيئة 6VDumper\n\n`.25ms` — جامع بيئة 25ms\n\n`.45ms` — جامع بيئة 45ms\n\n`.deobf` — جامع Aspect مع تحليل بالذكاء الاصطناعي\n\n`.ultra` — جامع Aspect مع تحسين مضاعف بالذكاء الاصطناعي\n\n`.ultra2` — Aspect + استخراج النصوص + فحص VM + ذكاء اصطناعي\n\n`.vm` — تقرير فك تشفير VM والبايت كود\n\n`.chain` — تشغيل عدة جامعات والذكاء الاصطناعي يختار الأفضل\n\n`.bulk` — فك تشفير دفعة حتى 5 سكربتات\n\n`.mega` — فك تشفير دفعات تجريبي (بدون حد)\n\n`.megalune` — تفريغ Lune مع تعليقات توضح المنطق\n\n`.decode` — فك ترميز شامل لكل الطبقات\n\n`.xor` — فك XOR بالتجربة المتكررة\n\n`.b64` — البحث عن base64 وفكه\n\n`.hex` — فك رموز hex بصيغة \\xNN\n\n`.anti` — إزالة أنماط الحماية من التلاعب والتعطيل\n\n`.loadstring` — استخراج حمولات loadstring\n\n`.diff` — عرض الفرق بين سكربتين\n\n`.convert` — تحويل بين Lua 5.1 و Luau\n\n`.analyze` — تحليل معمق من 6 نقاط مع توصية\n\n`.explain` — الذكاء الاصطناعي يشرح الكود\n\n`.fix` — الذكاء الاصطناعي يصلح الكود المكسور أو المفكوك\n\n`.rewrite` — الذكاء الاصطناعي يعيد كتابة الكود المشفر بشكل نظيف\n\n`.wat` — ملخص سطر واحد بالذكاء الاصطناعي\n\n`.dump` — تفريغ تحليلي كامل مع ذكاء اصطناعي\n\n`.scan` — فحص أمني وكشف البرمجيات الخبيثة\n\n`.patch` — الذكاء الاصطناعي يزيل الحمايات والعلامات المائية\n\n`.deep` — فك متعدد المراحل ثم تنظيف وإعادة تسمية\n\n`.ai2` — محادثة ذكاء اصطناعي عامة (Ollama)\n\n`.ai` — محادثة ذكاء اصطناعي NVIDIA\n\n`.aicfg` — لوحة إعدادات نموذج الذكاء الاصطناعي\n\n`.detect` — كشف نوع أداة التشفير\n\n`.get` — جلب رابط كملف\n\n`.upload` — رفع إلى pastefy والحصول على رابط خام\n\n`.minify` — ضغط الكود عبر DarkLua\n\n`.beautify` — تنسيق الكود عبر DarkLua\n\n`.rename` — إعادة تسمية المتغيرات\n\n`.byp` — تخطي روابط Linkvertise و Lootlink\n\n`.delta` — تخطي روابط loot.link و Delta\n\n`.tokens` — معرفة رصيد التوكنات\n\n`.status` — حالة الطابور والعمال"
         )
         e.set_footer(text="T_W · .help2 / .help3 · discord.gg/XEP4KMaCVH")
         await message.reply(embed=e, mention_author=False)
@@ -9466,7 +9156,7 @@ async def on_message(message: discord.Message):
         e = discord.Embed(color=ACCENT, timestamp=datetime.now())
         e.title = "T_W — المساعدة 2 · Luraph والأدوات المتخصصة"
         e.description = (
-            "`.lph` — فك تشفير Luraph بالذكاء الاصطناعي\n\n`.lphv2` — Luraph V2: كاسر الحماية وجامع VM\n\n`.lphv3` — LPH V3: جامع نصوص محسّن\n\n`.lphv5` — فك تشفير Luraph 14.7 و 14.8\n\n`.luarmor` — مسجل HTTP لـ Luarmor v1/v2/v3\n\n`.luarmor2` — مسجل Luarmor 2 مع إعادة بناء المصدر\n\n`.luraphdeobf` — فك VM لـ Luraph مع مسجل وقت التشغيل (بريميوم)\n\n`.luraphdeobf2` — ثوابت Luraph الثابتة لكل دالة (بريميوم)\n\n`.ironveil` — فك تشفير IronVeil\n\n`.relua` — فك تشفير شامل عبر واجهة RELUA\n\n`.relua2` — فك تشفير عبر خادم RELUA بديل\n\n`.relua2_cfg` — إعدادات relua2 لكل قناة\n\n`.unveilr` — مسجل بيئة UnveilR\n\n`.unluac` — فك بايت كود Lua 5.1\n\n`.funcdumper` — سكربت FunctionDecompiler للمنفّذ\n\n`.funcdumper2` — جامع بنية اللعبة والثغرات\n\n`.simplespy` — مولد SimpleSpy لمراقبة الـ Remote\n\n`.keyforge` — فك تتبع VM لـ KeyForge (ForgeVM)\n\n`.junkie` — جلب سكربت junkie\n\n`.obscura` — التقاط حمولة Obscura\n\n`.luaprot` — جلب حمولة LuaProt V2 المحمية\n\n`.obf2` — لوحة تشفير بأسلوب Prometheus\n\n`.obf` — تشفير عبر واجهة Goofyscator\n\n`.obf_cfg` — لوحة إعدادات التشفير\n\n`.darklua` — لوحة معالجة DarkLua\n\n`.cfg` — لوحة إعدادات جامع 25ms\n\n`.httpspy` — سكربت تتبع طلبات HTTP\n\n`.antienv` — سكربت بيئة مضاد للتلاعب والتصحيح\n\n`.mv_moonveil` — MoonVeil: بناء أداة التتبع\n\n`.mv_trace` — MoonVeil: إعادة البناء من التتبع\n\n`.moonveildeobf` — MoonVeil: فك كامل (بريميوم)\n\n`.mv_cfg` — لوحة إعدادات MoonVeil\n\n`.mv_status` — حالة جلسة MoonVeil\n\n`.mv_abort` — إلغاء جلسة MoonVeil"
+            "`.lph` — فك تشفير Luraph بالذكاء الاصطناعي\n\n`.lphv2` — Luraph V2: كاسر الحماية وجامع VM\n\n`.lphv3` — LPH V3: جامع نصوص محسّن\n\n`.lphv5` — فك تشفير Luraph 14.7 و 14.8\n\n`.luarmor` — مسجل HTTP لـ Luarmor v1/v2/v3\n\n`.luarmor2` — مسجل Luarmor 2 مع إعادة بناء المصدر\n\n`.luraphdeobf` — فك VM لـ Luraph مع مسجل وقت التشغيل\n\n`.luraphdeobf2` — ثوابت Luraph الثابتة لكل دالة\n\n`.ironveil` — فك تشفير IronVeil\n\n`.relua` — فك تشفير شامل عبر واجهة RELUA\n\n`.relua2` — فك تشفير عبر خادم RELUA بديل\n\n`.relua2_cfg` — إعدادات relua2 لكل قناة\n\n`.unveilr` — مسجل بيئة UnveilR\n\n`.unluac` — فك بايت كود Lua 5.1\n\n`.funcdumper` — سكربت FunctionDecompiler للمنفّذ\n\n`.funcdumper2` — جامع بنية اللعبة والثغرات\n\n`.simplespy` — مولد SimpleSpy لمراقبة الـ Remote\n\n`.keyforge` — فك تتبع VM لـ KeyForge (ForgeVM)\n\n`.junkie` — جلب سكربت junkie\n\n`.obscura` — التقاط حمولة Obscura\n\n`.luaprot` — جلب حمولة LuaProt V2 المحمية\n\n`.obf2` — لوحة تشفير بأسلوب Prometheus\n\n`.obf` — تشفير عبر واجهة Goofyscator\n\n`.obf_cfg` — لوحة إعدادات التشفير\n\n`.darklua` — لوحة معالجة DarkLua\n\n`.cfg` — لوحة إعدادات جامع 25ms\n\n`.httpspy` — سكربت تتبع طلبات HTTP\n\n`.antienv` — سكربت بيئة مضاد للتلاعب والتصحيح\n\n`.mv_moonveil` — MoonVeil: بناء أداة التتبع\n\n`.mv_trace` — MoonVeil: إعادة البناء من التتبع\n\n`.moonveildeobf` — MoonVeil: فك كامل\n\n`.mv_cfg` — لوحة إعدادات MoonVeil\n\n`.mv_status` — حالة جلسة MoonVeil\n\n`.mv_abort` — إلغاء جلسة MoonVeil"
         )
         e.set_footer(text="T_W · .help / .help3 · discord.gg/XEP4KMaCVH")
         await message.reply(embed=e, mention_author=False)
@@ -9477,8 +9167,10 @@ async def on_message(message: discord.Message):
         target = message.mentions[0] if message.mentions else message.author
         uid = str(target.id)
         tokens = _get_tokens(uid)
-        if _is_premium(target):
-            desc = f"{target.mention} has **unlimited** tokens (premium)"
+        if _is_admin(target):
+            desc = f"{target.mention} has **unlimited** tokens (admin)"
+        elif tokens <= 0:
+            desc = f"{target.mention} has **0** tokens — refill in **{_refill_wait(uid) // 60 + 1}** min"
         else:
             desc = f"{target.mention} has **{tokens}** token(s)"
         e = discord.Embed(color=ACCENT, timestamp=datetime.now())
