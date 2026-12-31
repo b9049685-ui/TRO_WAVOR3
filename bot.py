@@ -433,6 +433,24 @@ TRO_ACCESS_FILE = DATA_DIR / "tro_access.json"
 _tro_raw = _load_store(TRO_ACCESS_FILE, [])
 TRO_ALLOWED: list[int] = [int(x) for x in _tro_raw] if isinstance(_tro_raw, list) else []
 TRO_RUNTIME = {"busy": False}
+TRO_SETTINGS_FILE = DATA_DIR / "tro_settings.json"
+TRO_SETTINGS = tro_logger.settings(_load_store(TRO_SETTINGS_FILE, {}))
+
+def _trocfg_text() -> str:
+    c = TRO_SETTINGS
+    onoff = lambda k: "on" if c[k] else "off"
+    return (
+        f"`timeout` **{c['timeout']}** — مهلة التشغيل كله بالثواني (30-600)\n"
+        f"`script` **{c['script']}** — وقت عمل السكربت نفسه (5-180)\n"
+        f"`fetch` **{c['fetch']}** — مهلة `.tro fetch` (30-300)\n"
+        f"`memory` **{c['memory']}** — ذاكرة السكربت MB (64-384)\n"
+        f"`internet` **{onoff('internet')}** — تحميل حقيقي من الانترنت\n"
+        f"`clean` **{onoff('clean')}** — ارسال ملف إعادة البناء\n"
+        f"`suppose` **{onoff('suppose')}** — يفترض الأشياء الناقصة من اللعبة ويعيد التشغيل\n"
+        f"`executor` **{c['executor']}** — اسم المنفذ اللي يشوفه السكربت\n\n"
+        "للتغيير: `.trocfg timeout 300` أو `.trocfg internet off`\n"
+        "للرجوع للافتراضي: `.trocfg reset`"
+    )
 TRO2_RUNTIME = {"busy": False}   # .tro2 uses the same permission list as .tro
 
 def _tro_allowed(user) -> bool:
@@ -4362,6 +4380,32 @@ async def on_message(message: discord.Message):
         await message.reply(f"✅ {verb} `.tro` و `.tro2`: " + ", ".join(m.mention for m in targets), mention_author=False)
         return
 
+    if first_word == ".trocfg":
+        if not _is_admin(message.author):
+            await message.reply("❌ للإدارة فقط.", mention_author=False)
+            return
+        parts = content.split(maxsplit=2)
+        note = ""
+        if len(parts) == 2 and parts[1].lower() == "reset":
+            TRO_SETTINGS.update(tro_logger.DEFAULTS)
+            _save_store(TRO_SETTINGS_FILE, TRO_SETTINGS)
+            note = "✅ رجعت الإعدادات الافتراضية"
+        elif len(parts) == 3:
+            name = parts[1].lower()
+            try:
+                TRO_SETTINGS[name] = tro_logger.parse_setting(name, parts[2].strip())
+            except ValueError as ex:
+                await message.reply(f"❌ {ex}", mention_author=False)
+                return
+            _save_store(TRO_SETTINGS_FILE, TRO_SETTINGS)
+            note = f"✅ تغير `{name}`"
+        e = discord.Embed(color=ACCENT, timestamp=datetime.now())
+        e.title = "إعدادات .tro"
+        e.description = (note + "\n\n" if note else "") + _trocfg_text()
+        e.set_footer(text="T_W")
+        await message.reply(embed=e, mention_author=False)
+        return
+
     if first_word == ".tro2":
         if not _tro_allowed(message.author):
             await message.reply("❌ هذا الأمر يحتاج تصريح `.tro` من الإدارة (`.trogrant`).", mention_author=False)
@@ -4369,8 +4413,8 @@ async def on_message(message: discord.Message):
         if not tro2_runner.available():
             await message.reply("❌ أداة TRO2 غير مثبتة على السيرفر.", mention_author=False)
             return
-        if TRO2_RUNTIME["busy"]:
-            await message.reply("⏳ يوجد تشغيل `.tro2` آخر قيد التنفيذ.", mention_author=False)
+        if TRO_RUNTIME["busy"] or TRO2_RUNTIME["busy"]:
+            await message.reply("⏳ يوجد تشغيل `.tro` أو `.tro2` آخر قيد التنفيذ.", mention_author=False)
             return
         jobs = await gather_jobs(message)
         if not jobs:
@@ -4407,8 +4451,8 @@ async def on_message(message: discord.Message):
         if not tro_logger.available():
             await message.reply("❌ أداة TRO غير مثبتة على السيرفر.", mention_author=False)
             return
-        if TRO_RUNTIME["busy"]:
-            await message.reply("⏳ يوجد تشغيل `.tro` آخر قيد التنفيذ.", mention_author=False)
+        if TRO_RUNTIME["busy"] or TRO2_RUNTIME["busy"]:   # one at a time: they share the server's memory
+            await message.reply("⏳ يوجد تشغيل `.tro` أو `.tro2` آخر قيد التنفيذ.", mention_author=False)
             return
         parts = content.split(maxsplit=2)
         fetching = len(parts) > 1 and parts[1].lower() == "fetch"
@@ -4438,9 +4482,9 @@ async def on_message(message: discord.Message):
                 if fetching:
                     target = source.decode("utf-8", errors="replace")
             if fetching:
-                ok, note, files = await asyncio.to_thread(tro_logger.run_fetch, target, key)
+                ok, note, files = await asyncio.to_thread(tro_logger.run_fetch, target, key, dict(TRO_SETTINGS))
             else:
-                ok, note, files = await asyncio.to_thread(tro_logger.run_log, source)
+                ok, note, files = await asyncio.to_thread(tro_logger.run_log, source, dict(TRO_SETTINGS))
             e = discord.Embed(color=GOOD if ok else BAD, timestamp=datetime.now())
             e.title = "TRO Env Logger"
             e.description = _redact(note)[:1000] or "تم"
@@ -7895,7 +7939,7 @@ async def on_message(message: discord.Message):
         e = discord.Embed(color=ACCENT, timestamp=datetime.now())
         e.title = "T_W — المساعدة"
         e.description = (
-            "`.allenv` — تشغيل سكربت واحد على كل البيئات المختارة\n\n`.allenvcfg` — اختيار البيئات (للإدارة): `.allenvcfg all` أو أسماء محددة\n\n`.allenvgrant` — السماح لمستخدمين باستخدام `.allenv` (للإدارة)\n\n`.allenvrevoke` — إلغاء سماح مستخدمين بـ `.allenv` (للإدارة)\n\n`.accesslist` — عرض المسموح لهم بـ `.allenv` و `.tro` (للإدارة)\n\n`.tro` — مسجل البيئة TRO (يحتاج تصريح خاص)\n\n`.tro2` — مختبر TRO2 (نفس تصريح `.tro`)\n\n`.trogrant` / `.trorevoke` — منح أو سحب تصريح `.tro` (للإدارة)\n\n`.d` — اختيار لوحة فك التشفير المناسبة\n\n`.6vms` — جامع بيئة T_W V2 (يدخل الطابور)\n\n`.lua` — استخراج النصوص + تتبع Lua\n\n`.l` — فك تشفير بثلاث طرق (main.luau + aspect)\n\n`.r` — جامع بيئة Revea\n\n`.r2` — جامع بيئة Aspect (نسخة أفضل من Revea)\n\n`.l2` — جامع بيئة 6VDumper\n\n`.25ms` — جامع بيئة 25ms\n\n`.45ms` — جامع بيئة 45ms\n\n`.bulk` — فك تشفير دفعة حتى 5 سكربتات\n\n`.mega` — فك تشفير دفعات تجريبي (بدون حد)\n\n`.decode` — فك ترميز شامل لكل الطبقات\n\n`.xor` — فك XOR بالتجربة المتكررة\n\n`.b64` — البحث عن base64 وفكه\n\n`.hex` — فك رموز hex بصيغة \\xNN\n\n`.anti` — إزالة أنماط الحماية من التلاعب والتعطيل\n\n`.loadstring` — استخراج حمولات loadstring\n\n`.diff` — عرض الفرق بين سكربتين\n\n`.convert` — تحويل بين Lua 5.1 و Luau\n\n`.analyze` — تحليل معمق من 6 نقاط مع توصية\n\n`.detect` — كشف نوع أداة التشفير\n\n`.get` — جلب رابط كملف\n\n`.upload` — رفع إلى pastefy والحصول على رابط خام\n\n`.minify` — ضغط الكود عبر DarkLua\n\n`.beautify` — تنسيق الكود عبر DarkLua\n\n`.byp` — تخطي روابط Linkvertise و Lootlink\n\n`.delta` — تخطي روابط loot.link و Delta\n\n`.tokens` — معرفة رصيد التوكنات\n\n`.status` — حالة الطابور والعمال"
+            "`.allenv` — تشغيل سكربت واحد على كل البيئات المختارة\n\n`.allenvcfg` — اختيار البيئات (للإدارة): `.allenvcfg all` أو أسماء محددة\n\n`.allenvgrant` — السماح لمستخدمين باستخدام `.allenv` (للإدارة)\n\n`.allenvrevoke` — إلغاء سماح مستخدمين بـ `.allenv` (للإدارة)\n\n`.accesslist` — عرض المسموح لهم بـ `.allenv` و `.tro` (للإدارة)\n\n`.tro` — مسجل البيئة TRO (يحتاج تصريح خاص)\n\n`.tro2` — مختبر TRO2 (نفس تصريح `.tro`)\n\n`.trocfg` — إعدادات `.tro` (للإدارة)\n\n`.trogrant` / `.trorevoke` — منح أو سحب تصريح `.tro` (للإدارة)\n\n`.d` — اختيار لوحة فك التشفير المناسبة\n\n`.6vms` — جامع بيئة T_W V2 (يدخل الطابور)\n\n`.lua` — استخراج النصوص + تتبع Lua\n\n`.l` — فك تشفير بثلاث طرق (main.luau + aspect)\n\n`.r` — جامع بيئة Revea\n\n`.r2` — جامع بيئة Aspect (نسخة أفضل من Revea)\n\n`.l2` — جامع بيئة 6VDumper\n\n`.25ms` — جامع بيئة 25ms\n\n`.45ms` — جامع بيئة 45ms\n\n`.bulk` — فك تشفير دفعة حتى 5 سكربتات\n\n`.mega` — فك تشفير دفعات تجريبي (بدون حد)\n\n`.decode` — فك ترميز شامل لكل الطبقات\n\n`.xor` — فك XOR بالتجربة المتكررة\n\n`.b64` — البحث عن base64 وفكه\n\n`.hex` — فك رموز hex بصيغة \\xNN\n\n`.anti` — إزالة أنماط الحماية من التلاعب والتعطيل\n\n`.loadstring` — استخراج حمولات loadstring\n\n`.diff` — عرض الفرق بين سكربتين\n\n`.convert` — تحويل بين Lua 5.1 و Luau\n\n`.analyze` — تحليل معمق من 6 نقاط مع توصية\n\n`.detect` — كشف نوع أداة التشفير\n\n`.get` — جلب رابط كملف\n\n`.upload` — رفع إلى pastefy والحصول على رابط خام\n\n`.minify` — ضغط الكود عبر DarkLua\n\n`.beautify` — تنسيق الكود عبر DarkLua\n\n`.byp` — تخطي روابط Linkvertise و Lootlink\n\n`.delta` — تخطي روابط loot.link و Delta\n\n`.tokens` — معرفة رصيد التوكنات\n\n`.status` — حالة الطابور والعمال"
         )
         e.set_footer(text="T_W · .help2 / .help3 · discord.gg/XEP4KMaCVH")
         await message.reply(embed=e, mention_author=False)
