@@ -20,6 +20,48 @@ PROCESS_MB = 600       # whole logger, log included
 MAX_FILE = 8 * 1024 * 1024
 
 
+# settings changed with `.trocfg`: name -> (default, lowest, highest) for numbers
+NUMBERS = {
+    "timeout": (LOG_TIMEOUT, 30, 600),      # real seconds for a whole `.tro` run
+    "script": (30, 5, 180),                 # seconds of work the script itself may use
+    "fetch": (FETCH_TIMEOUT, 30, 300),      # seconds for `.tro fetch`
+    "memory": (MEMORY_MB, 64, 384),         # script memory, MB (the server has about 950)
+}
+SWITCHES = {"internet": True, "clean": True, "suppose": True}
+DEFAULT_EXECUTOR = "Potassium"
+DEFAULTS = {**{k: v[0] for k, v in NUMBERS.items()}, **SWITCHES, "executor": DEFAULT_EXECUTOR}
+
+
+def parse_setting(name: str, value: str):
+    """The value to store for `.trocfg name value`. Raises ValueError with a message for the user."""
+    if name in NUMBERS:
+        _, low, high = NUMBERS[name]
+        if not value.isdecimal() or not low <= int(value) <= high:
+            raise ValueError(f"`{name}` لازم رقم من {low} إلى {high}")
+        return int(value)
+    if name in SWITCHES:
+        if value.lower() not in ("on", "off"):
+            raise ValueError(f"`{name}` لازم `on` أو `off`")
+        return value.lower() == "on"
+    if name == "executor":
+        if not re.fullmatch(r"[A-Za-z0-9 _.-]{1,30}", value) or value.startswith("-"):
+            raise ValueError("اسم المنفذ: حروف إنجليزية وأرقام، لين 30 حرف")
+        return value
+    raise ValueError("إعداد غير معروف. اكتب `.trocfg` تشوف القائمة")
+
+
+def settings(saved) -> dict:
+    """Defaults plus whatever in the saved file is still valid."""
+    result = dict(DEFAULTS)
+    for name, value in (saved.items() if isinstance(saved, dict) else ()):
+        try:
+            text = ("on" if value else "off") if isinstance(value, bool) else str(value)
+            result[name] = parse_setting(name, text)
+        except ValueError:
+            pass
+    return result
+
+
 def available() -> bool:
     return os.path.isfile(TRO_EXE) and os.path.isfile(WINE)
 
@@ -60,12 +102,20 @@ def _fit(data: bytes) -> bytes:
     return data[:MAX_FILE] + b"\n... (cut: too large for Discord)\n"
 
 
-def run_log(source: bytes) -> tuple[bool, str, dict]:
+def run_log(source: bytes, cfg: dict | None = None) -> tuple[bool, str, dict]:
     """Log everything a script does. Returns (ok, message, {file name: bytes})."""
     with tempfile.TemporaryDirectory(prefix="tro_") as work:
         pathlib.Path(work, "script.luau").write_bytes(source)
-        code, tail = _run(["--internet", "--memory-mb", str(MEMORY_MB), "--process-mb", str(PROCESS_MB),
-                           "--log", "log.txt", "--reconstruct", "clean.luau", "script.luau"], work, LOG_TIMEOUT)
+        cfg = cfg or DEFAULTS
+        args = ["--memory-mb", str(cfg["memory"]), "--process-mb", str(PROCESS_MB),
+                "--timeout", str(cfg["script"]), "--executor", cfg["executor"], "--log", "log.txt"]
+        if cfg["internet"]:
+            args.append("--internet")
+        if cfg["clean"]:
+            args += ["--reconstruct", "clean.luau"]
+        if not cfg["suppose"]:
+            args.append("--no-suppose")
+        code, tail = _run([*args, "script.luau"], work, cfg["timeout"])
         files = {}
         for name, shown in (("log.txt", "tro_log.txt"), ("clean.luau", "tro_clean.luau")):
             path = pathlib.Path(work, name)
@@ -77,19 +127,20 @@ def run_log(source: bytes) -> tuple[bool, str, dict]:
     return bool(files), "" if files else tail.strip()[-300:], files
 
 
-def run_fetch(target: str, key: str = "") -> tuple[bool, str, dict]:
+def run_fetch(target: str, key: str = "", cfg: dict | None = None) -> tuple[bool, str, dict]:
     """Keep every file a loadstring (or its address) downloads and runs, as one zip."""
+    limit = (cfg or DEFAULTS)["fetch"]
     with tempfile.TemporaryDirectory(prefix="tro_") as work:
         if re.fullmatch(r"https?://\S+", target):
-            args = ["fetch", "--out", "out", "--timeout", str(FETCH_TIMEOUT)]
+            args = ["fetch", "--out", "out", "--timeout", str(limit)]
             if key:
                 args += ["--key", key]
             args.append(target)
         else:
             # always handed over as a file: never as an option or a path of this server
             pathlib.Path(work, "snippet.lua").write_text(target, encoding="utf-8")
-            args = ["fetch", "--out", "out", "--timeout", str(FETCH_TIMEOUT), "snippet.lua"]
-        code, tail = _run(args, work, FETCH_TIMEOUT + 45)
+            args = ["fetch", "--out", "out", "--timeout", str(limit), "snippet.lua"]
+        code, tail = _run(args, work, limit + 45)
         out = pathlib.Path(work, "out")
         found = sorted(p for p in out.rglob("*") if p.is_file()) if out.is_dir() else []
         buffer, total, skipped = io.BytesIO(), 0, 0
