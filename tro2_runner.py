@@ -5,12 +5,20 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
+
+try:
+    import resource
+except ImportError:   # Windows
+    resource = None
 
 LAB = pathlib.Path(__file__).resolve().parent / "tro2" / "lab.luau"
 
 SCRIPT_TIMEOUT = 60    # the lab's own limit for the script
 RUN_TIMEOUT = 150      # seconds of real time before the whole run is killed
 MAX_FILE = 8 * 1024 * 1024
+MEMORY_MB = 400        # lab + its worker; the service has about 950 MB, shared with the bot
+DISK_FILE = 32 * 1024 * 1024   # biggest file the lab may write
 
 
 def available() -> bool:
@@ -24,6 +32,36 @@ def _env() -> dict:
         "HOME": os.environ.get("HOME", "/root"),
         "LANG": "C.UTF-8",
     }
+
+
+def _group_memory_mb(group: int) -> int:
+    """Resident memory of every process in the lab's process group (Linux)."""
+    total = 0
+    for proc in pathlib.Path("/proc").glob("[0-9]*"):
+        try:
+            # fields after the ")" of the name: state, ppid, pgrp, ...
+            if int((proc / "stat").read_text().rsplit(")", 1)[1].split()[2]) != group:
+                continue
+            total += int((proc / "statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError, IndexError):
+            continue
+    return total // (1024 * 1024)
+
+
+def _wait(proc: subprocess.Popen) -> tuple[int | None, str]:
+    """Exit code, or None and the reason when the run had to be stopped."""
+    deadline = time.monotonic() + RUN_TIMEOUT
+    while time.monotonic() < deadline:
+        try:
+            return proc.wait(timeout=0.1), ""
+        except subprocess.TimeoutExpired:
+            if _group_memory_mb(proc.pid) > MEMORY_MB:
+                return None, "السكربت استهلك ذاكرة أكثر من المسموح فأوقفته"
+    return None, "انتهى الوقت"
+
+
+def _limit_files() -> None:
+    resource.setrlimit(resource.RLIMIT_FSIZE, (DISK_FILE, DISK_FILE))
 
 
 def _read(path: pathlib.Path) -> bytes:
@@ -41,15 +79,14 @@ def run_log(source: bytes) -> tuple[bool, str, dict]:
         shutil.copy(LAB, root / "lab.luau")
         (root / "script.luau").write_bytes(source)
         args = [shutil.which("lune"), "run", "-", "--self", "lab.luau", "--run", "script.luau",
-                "--timeout", str(SCRIPT_TIMEOUT), "--max-events", "50000", "--trace",
+                "--timeout", str(SCRIPT_TIMEOUT), "--max-events", "20000", "--max-value", "4000", "--trace",
                 "--rebuild", "rebuilt.luau"]
         with (root / "lab.luau").open("rb") as lab, (root / "log.txt").open("wb") as out:
             proc = subprocess.Popen(args, cwd=work, env=_env(), stdin=lab, stdout=out,
-                                    stderr=subprocess.STDOUT, start_new_session=True)
+                                    stderr=subprocess.STDOUT, start_new_session=True,
+                                    preexec_fn=_limit_files if resource else None)
             try:
-                code = proc.wait(timeout=RUN_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                code = None
+                code, stopped = _wait(proc)
             finally:
                 # also takes down the lab's worker process
                 try:
@@ -63,5 +100,5 @@ def run_log(source: bytes) -> tuple[bool, str, dict]:
             if path.is_file() and path.stat().st_size:
                 files[shown] = _read(path)
     if code is None:
-        return False, "انتهى الوقت", files
+        return False, stopped, files
     return code == 0, "" if code == 0 else "السكربت انتهى بخطأ، التفاصيل في السجل", files
