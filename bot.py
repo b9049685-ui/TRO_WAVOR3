@@ -30,6 +30,7 @@ import luraph_v2
 import luraph_v5
 import luarmor
 import luarmor2
+import tro_logger
 import funcdumper
 import funcdumper2
 import simplespy
@@ -333,7 +334,7 @@ GIVE_COOLDOWN_FILE = DATA_DIR / "give_cooldown.json"
 KEY_FILE          = DATA_DIR / "keys.json"
 TOS_FILE          = DATA_DIR / "tos_accepted.json"
 
-TOKEN_COMMANDS = {'.lua', '.l', '.r', '.r2', '.l2', '.25ms', '.unveilr', '.d', '.ironveil', '.unluac', '.lph', '.lphv2', '.lphv3', '.lphv5', '.luarmor', '.45ms', '.6vms', '.help3', '.kolenv', '.mimic', '.old45ms', '.flamecoder', '.pengue', '.polyester', '.promdeobf', '.promdeobf2', '.zala', '.oldlarry', '.mimic2', '.moondeobf', '.aspect', '.unveilkitty', '.decompiler', '.disassembler', '.devirtualize', '.decode', '.xor', '.b64', '.hex', '.analyze', '.convert', '.anti', '.loadstring', '.diff', '.bulk', '.mega', '.obf2', '.antienv', '.funcdumper', '.simplespy', '.keyforge', '.status', '.allenv', '.allenvcfg', '.allenvgrant', '.allenvrevoke'}
+TOKEN_COMMANDS = {'.lua', '.l', '.r', '.r2', '.l2', '.25ms', '.unveilr', '.d', '.ironveil', '.unluac', '.lph', '.lphv2', '.lphv3', '.lphv5', '.luarmor', '.45ms', '.6vms', '.help3', '.kolenv', '.mimic', '.old45ms', '.flamecoder', '.pengue', '.polyester', '.promdeobf', '.promdeobf2', '.zala', '.oldlarry', '.mimic2', '.moondeobf', '.aspect', '.unveilkitty', '.decompiler', '.disassembler', '.devirtualize', '.decode', '.xor', '.b64', '.hex', '.analyze', '.convert', '.anti', '.loadstring', '.diff', '.bulk', '.mega', '.obf2', '.antienv', '.funcdumper', '.simplespy', '.keyforge', '.status', '.allenv', '.allenvcfg', '.allenvgrant', '.allenvrevoke', '.tro', '.trogrant', '.trorevoke'}
 _token_store = {}
 _blacklist_store = {}
 _give_cd_store = {}
@@ -425,6 +426,15 @@ ALLENV_STATE = _load_allenv_state()
 
 def _save_allenv_state() -> None:
     _save_store(ALLENV_SETTINGS_FILE, ALLENV_STATE)
+
+# ── .tro permission: its own list, separate from .allenv ────────────────────────
+TRO_ACCESS_FILE = DATA_DIR / "tro_access.json"
+_tro_raw = _load_store(TRO_ACCESS_FILE, [])
+TRO_ALLOWED: list[int] = [int(x) for x in _tro_raw] if isinstance(_tro_raw, list) else []
+TRO_RUNTIME = {"busy": False}
+
+def _tro_allowed(user) -> bool:
+    return _is_admin(user) or user.id in TRO_ALLOWED
 
 
 ALLENV_BATCH_SPLIT_OVER = 8          # more than this many files -> send in two batches
@@ -4259,6 +4269,8 @@ async def on_message(message: discord.Message):
     charged = first_word in TOKEN_COMMANDS and not _is_admin(message.author)
     if first_word == ".allenv" and message.author.id not in ALLENV_STATE["allowed_users"]:
         charged = False
+    if first_word == ".tro" and not _tro_allowed(message.author):
+        charged = False
     if charged and not _spend_token(message.author.id):
         mins = _refill_wait(message.author.id) // 60 + 1
         e = discord.Embed(color=WARN, timestamp=datetime.now())
@@ -4324,8 +4336,84 @@ async def on_message(message: discord.Message):
         e.title = "T_W — قوائم الصلاحيات"
         e.add_field(name=f"المسموح لهم باستخدام allenv ({len(ALLENV_STATE['allowed_users'])})",
                     value=_fmt(ALLENV_STATE["allowed_users"])[:1000], inline=False)
+        e.add_field(name=f"المسموح لهم باستخدام tro ({len(TRO_ALLOWED)})",
+                    value=_fmt(TRO_ALLOWED)[:1000], inline=False)
         e.set_footer(text="T_W · الإدارة تستخدم كل شي دائماً")
         await message.reply(embed=e, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+        return
+
+    if starts(".trogrant") or starts(".trorevoke"):
+        if not _is_admin(message.author):
+            await message.reply("❌ للإدارة فقط.", mention_author=False)
+            return
+        targets = [m for m in message.mentions if not m.bot]
+        if not targets:
+            await message.reply(f"الاستخدام: `{first_word} @user [@user ...]`", mention_author=False)
+            return
+        ids = {m.id for m in targets}
+        if first_word == ".trogrant":
+            TRO_ALLOWED.extend(i for i in ids if i not in TRO_ALLOWED)
+        else:
+            TRO_ALLOWED[:] = [i for i in TRO_ALLOWED if i not in ids]
+        _save_store(TRO_ACCESS_FILE, TRO_ALLOWED)
+        verb = "صار عندهم تصريح" if first_word == ".trogrant" else "انسحب تصريح"
+        await message.reply(f"✅ {verb} `.tro`: " + ", ".join(m.mention for m in targets), mention_author=False)
+        return
+
+    if first_word == ".tro":
+        if not _tro_allowed(message.author):
+            await message.reply("❌ هذا الأمر يحتاج تصريح خاص من الإدارة (`.trogrant`).", mention_author=False)
+            return
+        if not tro_logger.available():
+            await message.reply("❌ أداة TRO غير مثبتة على السيرفر.", mention_author=False)
+            return
+        if TRO_RUNTIME["busy"]:
+            await message.reply("⏳ يوجد تشغيل `.tro` آخر قيد التنفيذ.", mention_author=False)
+            return
+        parts = content.split(maxsplit=2)
+        fetching = len(parts) > 1 and parts[1].lower() == "fetch"
+        target, key, job = "", "", None
+        if fetching:
+            target = parts[2] if len(parts) > 2 else ""
+            found = re.search(r"\s+key=(\S+)\s*$", target)
+            if found:
+                key, target = found.group(1), target[:found.start()]
+            target = re.sub(r"^```(?:lua|luau)?\s*|\s*```$", "", target.strip()).strip("` \n")
+        if not target:
+            jobs = await gather_jobs(message)
+            job = jobs[0] if jobs else None
+        if not target and not job:
+            e = discord.Embed(color=ACCENT, timestamp=datetime.now())
+            e.title = "TRO Env Logger"
+            e.description = ("`.tro` مع ملف أو رابط: يسجل كل شي يسويه السكربت ويعيد بناءه\n\n"
+                             "`.tro fetch loadstring(...)` أو رابط: يجلب كل ملف يحمله ويشغله (`key=مفتاحك` في الآخر إذا يحتاج)")
+            e.set_footer(text="T_W")
+            await message.reply(embed=e, mention_author=False)
+            return
+        TRO_RUNTIME["busy"] = True
+        try:
+            await react(message, "⏳")
+            if job:
+                source = await fetch_source(job)
+                if fetching:
+                    target = source.decode("utf-8", errors="replace")
+            if fetching:
+                ok, note, files = await asyncio.to_thread(tro_logger.run_fetch, target, key)
+            else:
+                ok, note, files = await asyncio.to_thread(tro_logger.run_log, source)
+            e = discord.Embed(color=GOOD if ok else BAD, timestamp=datetime.now())
+            e.title = "TRO Env Logger"
+            e.description = _redact(note)[:1000] or "تم"
+            e.set_footer(text="T_W")
+            await message.reply(content=message.author.mention, embed=e,
+                                files=[discord.File(io.BytesIO(data), filename=name) for name, data in files.items()],
+                                allowed_mentions=discord.AllowedMentions(users=True, everyone=False, roles=False))
+            await react(message, "✅" if ok else "❌")
+        except Exception as ex:
+            await message.reply(f"❌ `{_redact(str(ex))[:300]}`", mention_author=False)
+        finally:
+            TRO_RUNTIME["busy"] = False
+            await unreact(message, "⏳")
         return
 
     if starts(".allenvgrant"):
@@ -7767,7 +7855,7 @@ async def on_message(message: discord.Message):
         e = discord.Embed(color=ACCENT, timestamp=datetime.now())
         e.title = "T_W — المساعدة"
         e.description = (
-            "`.allenv` — تشغيل سكربت واحد على كل البيئات المختارة\n\n`.allenvcfg` — اختيار البيئات (للإدارة): `.allenvcfg all` أو أسماء محددة\n\n`.allenvgrant` — السماح لمستخدمين باستخدام `.allenv` (للإدارة)\n\n`.allenvrevoke` — إلغاء سماح مستخدمين بـ `.allenv` (للإدارة)\n\n`.accesslist` — عرض المسموح لهم بالبوت وبـ `.allenv` (للإدارة)\n\n`.d` — اختيار لوحة فك التشفير المناسبة\n\n`.6vms` — جامع بيئة T_W V2 (يدخل الطابور)\n\n`.lua` — استخراج النصوص + تتبع Lua\n\n`.l` — فك تشفير بثلاث طرق (main.luau + aspect)\n\n`.r` — جامع بيئة Revea\n\n`.r2` — جامع بيئة Aspect (نسخة أفضل من Revea)\n\n`.l2` — جامع بيئة 6VDumper\n\n`.25ms` — جامع بيئة 25ms\n\n`.45ms` — جامع بيئة 45ms\n\n`.bulk` — فك تشفير دفعة حتى 5 سكربتات\n\n`.mega` — فك تشفير دفعات تجريبي (بدون حد)\n\n`.decode` — فك ترميز شامل لكل الطبقات\n\n`.xor` — فك XOR بالتجربة المتكررة\n\n`.b64` — البحث عن base64 وفكه\n\n`.hex` — فك رموز hex بصيغة \\xNN\n\n`.anti` — إزالة أنماط الحماية من التلاعب والتعطيل\n\n`.loadstring` — استخراج حمولات loadstring\n\n`.diff` — عرض الفرق بين سكربتين\n\n`.convert` — تحويل بين Lua 5.1 و Luau\n\n`.analyze` — تحليل معمق من 6 نقاط مع توصية\n\n`.detect` — كشف نوع أداة التشفير\n\n`.get` — جلب رابط كملف\n\n`.upload` — رفع إلى pastefy والحصول على رابط خام\n\n`.minify` — ضغط الكود عبر DarkLua\n\n`.beautify` — تنسيق الكود عبر DarkLua\n\n`.byp` — تخطي روابط Linkvertise و Lootlink\n\n`.delta` — تخطي روابط loot.link و Delta\n\n`.tokens` — معرفة رصيد التوكنات\n\n`.status` — حالة الطابور والعمال"
+            "`.allenv` — تشغيل سكربت واحد على كل البيئات المختارة\n\n`.allenvcfg` — اختيار البيئات (للإدارة): `.allenvcfg all` أو أسماء محددة\n\n`.allenvgrant` — السماح لمستخدمين باستخدام `.allenv` (للإدارة)\n\n`.allenvrevoke` — إلغاء سماح مستخدمين بـ `.allenv` (للإدارة)\n\n`.accesslist` — عرض المسموح لهم بـ `.allenv` و `.tro` (للإدارة)\n\n`.tro` — مسجل البيئة TRO (يحتاج تصريح خاص)\n\n`.trogrant` / `.trorevoke` — منح أو سحب تصريح `.tro` (للإدارة)\n\n`.d` — اختيار لوحة فك التشفير المناسبة\n\n`.6vms` — جامع بيئة T_W V2 (يدخل الطابور)\n\n`.lua` — استخراج النصوص + تتبع Lua\n\n`.l` — فك تشفير بثلاث طرق (main.luau + aspect)\n\n`.r` — جامع بيئة Revea\n\n`.r2` — جامع بيئة Aspect (نسخة أفضل من Revea)\n\n`.l2` — جامع بيئة 6VDumper\n\n`.25ms` — جامع بيئة 25ms\n\n`.45ms` — جامع بيئة 45ms\n\n`.bulk` — فك تشفير دفعة حتى 5 سكربتات\n\n`.mega` — فك تشفير دفعات تجريبي (بدون حد)\n\n`.decode` — فك ترميز شامل لكل الطبقات\n\n`.xor` — فك XOR بالتجربة المتكررة\n\n`.b64` — البحث عن base64 وفكه\n\n`.hex` — فك رموز hex بصيغة \\xNN\n\n`.anti` — إزالة أنماط الحماية من التلاعب والتعطيل\n\n`.loadstring` — استخراج حمولات loadstring\n\n`.diff` — عرض الفرق بين سكربتين\n\n`.convert` — تحويل بين Lua 5.1 و Luau\n\n`.analyze` — تحليل معمق من 6 نقاط مع توصية\n\n`.detect` — كشف نوع أداة التشفير\n\n`.get` — جلب رابط كملف\n\n`.upload` — رفع إلى pastefy والحصول على رابط خام\n\n`.minify` — ضغط الكود عبر DarkLua\n\n`.beautify` — تنسيق الكود عبر DarkLua\n\n`.byp` — تخطي روابط Linkvertise و Lootlink\n\n`.delta` — تخطي روابط loot.link و Delta\n\n`.tokens` — معرفة رصيد التوكنات\n\n`.status` — حالة الطابور والعمال"
         )
         e.set_footer(text="T_W · .help2 / .help3 · discord.gg/XEP4KMaCVH")
         await message.reply(embed=e, mention_author=False)
