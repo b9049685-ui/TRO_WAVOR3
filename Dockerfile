@@ -1,7 +1,14 @@
+# TRO env logger: a Windows program, cross-compiled here and run with wine (same behaviour as on Windows)
+FROM debian:trixie-slim AS tro
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build g++-mingw-w64-x86-64-posix wine wine64
+COPY tro/build.sh /tmp/build.sh
+RUN sh /tmp/build.sh /out
+
 FROM python:3.12-slim
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl unzip ca-certificates nodejs default-jre-headless lua5.4 luajit \
+ && apt-get install -y --no-install-recommends curl unzip ca-certificates nodejs default-jre-headless lua5.4 luajit wine wine64 \
  && rm -rf /var/lib/apt/lists/*
 
 # Lune for Linux (replaces the bundled Windows lune.exe)
@@ -20,6 +27,11 @@ RUN curl -fsSL -o /tmp/luau.zip https://github.com/luau-lang/luau/releases/downl
 RUN curl -fsSL -o /tmp/darklua.zip https://github.com/seaofvoices/darklua/releases/download/v0.19.0/darklua-linux-x86_64.zip \
  && python3 -c "import zipfile; zipfile.ZipFile('/tmp/darklua.zip').extractall('/usr/local/bin')" \
  && chmod +x /usr/local/bin/darklua && rm /tmp/darklua.zip
+
+# wine prefix for .tro, created at build time so the first command is not slow
+ENV WINEPREFIX=/opt/wine WINEDEBUG=-all
+RUN wine wineboot -i && wineserver -w
+COPY --from=tro /out/tro.exe /opt/tro/tro.exe
 
 WORKDIR /app
 COPY requirements.txt .
