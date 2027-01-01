@@ -5,6 +5,13 @@ RUN apt-get update \
 COPY tro/build.sh /tmp/build.sh
 RUN sh /tmp/build.sh /out
 
+# .tro_test env logger: built natively for Linux
+FROM debian:trixie-slim AS trotest
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build g++
+COPY tro_test/build.sh tro_test/engine.patch /tmp/tro_test/
+RUN sh /tmp/tro_test/build.sh /out
+
 FROM python:3.12-slim
 
 RUN apt-get update \
@@ -32,6 +39,7 @@ RUN curl -fsSL -o /tmp/darklua.zip https://github.com/seaofvoices/darklua/releas
 ENV WINEPREFIX=/opt/wine WINEDEBUG=-all
 RUN wine wineboot -i && wineserver -w
 COPY --from=tro /out/tro.exe /opt/tro/tro.exe
+COPY --from=trotest /out/tro_test /opt/tro/tro_test
 
 WORKDIR /app
 COPY requirements.txt .
